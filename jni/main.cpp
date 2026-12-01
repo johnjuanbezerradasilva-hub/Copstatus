@@ -2,18 +2,26 @@
 #include <mod/logger.h>
 #include <mod/config.h>
 #include <stdint.h>
+#include <stdio.h>
+#include <math.h>
 
-MYMODCFG(local.copstatus, CopStatus, 1.1, user)
+MYMODCFG(local.copstatus, CopStatus, 2.0, user)
 
 // ===================== AJUSTES (edite aqui) =====================
-#define POS_X       50.0f
-#define POS_Y      322.0f
-#define TEXT_SCALE   0.6f
+#define POS_X            50.0f
+#define POS_Y           322.0f
+#define TEXT_SCALE        0.6f
+#define GIVEUP_SECONDS   60
+#define FAR_DISTANCE    150.0f
+#define SIGHT_ARC         2.0f
 // ================================================================
 
 typedef int   (*GetInt_t)();
 typedef void* (*FindPlayerWanted_t)(int);
 typedef void* (*FindPlayerPed_t)(int);
+typedef void  (*FindPlayerCoors_t)(float* out, int id);
+typedef uint8_t (*CanSee_t)(void* ped, void* entity, float arc);
+typedef void  (*SetWanted_t)(void* wanted, int level);
 typedef void  (*U8_t)(uint8_t);
 typedef void  (*S8_t)(int8_t);
 typedef void  (*F_t)(float);
@@ -26,6 +34,9 @@ typedef void  (*Print_t)(float, float, uint16_t*);
 static GetInt_t ScreenW, ScreenH;
 static FindPlayerWanted_t FindPlayerWanted;
 static FindPlayerPed_t FindPlayerPed;
+static FindPlayerCoors_t FindPlayerCoors;
+static CanSee_t CanSeeEntity;
+static SetWanted_t SetWantedLevel;
 static U8_t SetFontStyle, SetProportional, SetJustify, SetOrientation;
 static S8_t SetEdge;
 static F_t  SetScale, SetWrapx;
@@ -33,14 +44,19 @@ static Col_t SetColor, SetDropColor;
 static BG_t SetBackground;
 static Void_t RenderFontBuffer;
 static Print_t PrintString;
-static int*     g_currArea  = nullptr;
-static uint8_t* g_wantsHud  = nullptr;
+static int*      g_currArea = nullptr;
+static uint8_t*  g_wantsHud = nullptr;
+static uint32_t* g_timeMs   = nullptr;
+
+static int      g_prevLevel   = 0;
+static uint32_t g_lastSeenMs  = 0;
+static float    g_lastSeenPos[3] = {0, 0, 0};
 
 static void DrawStatus(const char* txt, uint8_t r, uint8_t g, uint8_t b, uint8_t a)
 {
-    uint16_t wide[32];
+    uint16_t wide[48];
     int i = 0;
-    for(; txt[i] && i < 31; ++i) wide[i] = (uint16_t)(uint8_t)txt[i];
+    for(; txt[i] && i < 47; ++i) wide[i] = (uint16_t)(uint8_t)txt[i];
     wide[i] = 0;
 
     float w = (float)ScreenW();
@@ -67,19 +83,75 @@ DECL_HOOKv(CHud_Draw)
     CHud_Draw();
 
     if(g_wantsHud && !*g_wantsHud) return;
-    if(!FindPlayerPed(-1)) return;
-    void* wanted = FindPlayerWanted(-1);
+    void* player = FindPlayerPed(-1);
+    if(!player) return;
+    uint8_t* wanted = (uint8_t*)FindPlayerWanted(-1);
     if(!wanted) return;
 
-    int level = *(int*)((uintptr_t)wanted + 0x2C);
-    if(level > 0)
+    int level = *(int*)(wanted + 0x2C);
+    uint32_t now = *g_timeMs;
+
+    if(level <= 0)
     {
-        if(g_currArea && *g_currArea != 0) DrawStatus("INSIDE", 220, 20, 60, 255);
-        else                               DrawStatus("WANTED", 255, 255, 0, 255);
+        g_prevLevel = 0;
+        DrawStatus("INCOGNITO", 255, 255, 255, 155);
+        return;
+    }
+
+    float pos[3] = {0, 0, 0};
+    FindPlayerCoors(pos, -1);
+
+    if(g_prevLevel <= 0)
+    {
+        g_lastSeenMs = now;
+        g_lastSeenPos[0] = pos[0]; g_lastSeenPos[1] = pos[1]; g_lastSeenPos[2] = pos[2];
+    }
+    g_prevLevel = level;
+
+    int cops = 0;
+    bool seen = false;
+    for(int i = 0; i < 10; ++i)
+    {
+        void* cop = *(void**)(wanted + 0x1F4 + 4 * i);
+        if(!cop || (uintptr_t)cop < 0x10000 || cop == player) continue;
+        ++cops;
+        if(CanSeeEntity(cop, player, SIGHT_ARC)) seen = true;
+    }
+
+    if(seen)
+    {
+        g_lastSeenMs = now;
+        g_lastSeenPos[0] = pos[0]; g_lastSeenPos[1] = pos[1]; g_lastSeenPos[2] = pos[2];
+    }
+
+    uint32_t unseenMs = now - g_lastSeenMs;
+    if(!seen && level > 1 && unseenMs >= (uint32_t)GIVEUP_SECONDS * 1000)
+    {
+        float dx = pos[0] - g_lastSeenPos[0];
+        float dy = pos[1] - g_lastSeenPos[1];
+        if(sqrtf(dx * dx + dy * dy) > FAR_DISTANCE)
+        {
+            SetWantedLevel(wanted, level - 1);
+            g_lastSeenMs = now;
+        }
+    }
+
+    char buf[48];
+    if(g_currArea && *g_currArea != 0)
+    {
+        DrawStatus("INSIDE", 220, 20, 60, 255);
+    }
+    else if(seen)
+    {
+        DrawStatus("HOSTILE", 255, 60, 60, 255);
     }
     else
     {
-        DrawStatus("INCOGNITO", 255, 255, 255, 155);
+        unsigned secs = (now - g_lastSeenMs) / 1000;
+        if(cops > 0) snprintf(buf, sizeof(buf), "SEARCHING %us", secs);
+        else         snprintf(buf, sizeof(buf), "EVADING %us", secs);
+        if(cops > 0) DrawStatus(buf, 255, 165, 0, 255);
+        else         DrawStatus(buf, 120, 200, 255, 255);
     }
 }
 
@@ -92,6 +164,9 @@ extern "C" void OnModLoad()
     ScreenH          = (GetInt_t)aml->GetSym(h, "_Z18OS_ScreenGetHeightv");
     FindPlayerWanted = (FindPlayerWanted_t)aml->GetSym(h, "_Z16FindPlayerWantedi");
     FindPlayerPed    = (FindPlayerPed_t)aml->GetSym(h, "_Z13FindPlayerPedi");
+    FindPlayerCoors  = (FindPlayerCoors_t)aml->GetSym(h, "_Z15FindPlayerCoorsi");
+    CanSeeEntity     = (CanSee_t)aml->GetSym(h, "_ZN4CPed12CanSeeEntityEP7CEntityf");
+    SetWantedLevel   = (SetWanted_t)aml->GetSym(h, "_ZN7CWanted14SetWantedLevelEi");
     SetFontStyle     = (U8_t)aml->GetSym(h, "_ZN5CFont12SetFontStyleEh");
     SetProportional  = (U8_t)aml->GetSym(h, "_ZN5CFont15SetProportionalEh");
     SetJustify       = (U8_t)aml->GetSym(h, "_ZN5CFont10SetJustifyEh");
@@ -106,8 +181,10 @@ extern "C" void OnModLoad()
     PrintString      = (Print_t)aml->GetSym(h, "_ZN5CFont11PrintStringEffPt");
     g_currArea       = (int*)aml->GetSym(h, "_ZN5CGame8currAreaE");
     g_wantsHud       = (uint8_t*)aml->GetSym(h, "_ZN4CHud19m_Wants_To_Draw_HudE");
+    g_timeMs         = (uint32_t*)aml->GetSym(h, "_ZN6CTimer22m_snTimeInMillisecondsE");
 
-    if(!ScreenW || !ScreenH || !FindPlayerWanted || !FindPlayerPed || !SetFontStyle || !SetProportional ||
+    if(!ScreenW || !ScreenH || !FindPlayerWanted || !FindPlayerPed || !FindPlayerCoors ||
+       !CanSeeEntity || !SetWantedLevel || !g_timeMs || !SetFontStyle || !SetProportional ||
        !SetJustify || !SetOrientation || !SetEdge || !SetScale || !SetWrapx || !SetColor ||
        !SetDropColor || !SetBackground || !RenderFontBuffer || !PrintString) return;
 
