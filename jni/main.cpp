@@ -3,7 +3,7 @@
 #include <mod/config.h>
 #include <stdint.h>
 
-MYMODCFG(local.copstatus, CopStatus, 1.0, user)
+MYMODCFG(local.copstatus, CopStatus, 1.1, user)
 
 // ===================== AJUSTES (edite aqui) =====================
 #define POS_X       50.0f
@@ -13,16 +13,19 @@ MYMODCFG(local.copstatus, CopStatus, 1.0, user)
 
 typedef int   (*GetInt_t)();
 typedef void* (*FindPlayerWanted_t)(int);
+typedef void* (*FindPlayerPed_t)(int);
 typedef void  (*U8_t)(uint8_t);
 typedef void  (*S8_t)(int8_t);
 typedef void  (*F_t)(float);
-typedef void  (*Col_t)(uint32_t);
+struct CRGBA { uint8_t r, g, b, a; };
+typedef void  (*Col_t)(CRGBA*);
 typedef void  (*BG_t)(uint8_t, uint8_t);
 typedef void  (*Void_t)();
 typedef void  (*Print_t)(float, float, uint16_t*);
 
 static GetInt_t ScreenW, ScreenH;
 static FindPlayerWanted_t FindPlayerWanted;
+static FindPlayerPed_t FindPlayerPed;
 static U8_t SetFontStyle, SetProportional, SetJustify, SetOrientation;
 static S8_t SetEdge;
 static F_t  SetScale, SetWrapx;
@@ -32,11 +35,6 @@ static Void_t RenderFontBuffer;
 static Print_t PrintString;
 static int*     g_currArea  = nullptr;
 static uint8_t* g_wantsHud  = nullptr;
-
-static inline uint32_t RGBA(uint8_t r, uint8_t g, uint8_t b, uint8_t a)
-{
-    return (uint32_t)r | ((uint32_t)g << 8) | ((uint32_t)b << 16) | ((uint32_t)a << 24);
-}
 
 static void DrawStatus(const char* txt, uint8_t r, uint8_t g, uint8_t b, uint8_t a)
 {
@@ -56,8 +54,10 @@ static void DrawStatus(const char* txt, uint8_t r, uint8_t g, uint8_t b, uint8_t
     SetWrapx(w);
     SetScale(TEXT_SCALE * (h / 448.0f));
     SetEdge(2);
-    SetDropColor(RGBA(0, 0, 0, 255));
-    SetColor(RGBA(r, g, b, a));
+    CRGBA drop = { 0, 0, 0, 255 };
+    CRGBA col  = { r, g, b, a };
+    SetDropColor(&drop);
+    SetColor(&col);
     PrintString(POS_X * (w / 640.0f), POS_Y * (h / 448.0f), wide);
     RenderFontBuffer();
 }
@@ -67,6 +67,7 @@ DECL_HOOKv(CHud_Draw)
     CHud_Draw();
 
     if(g_wantsHud && !*g_wantsHud) return;
+    if(!FindPlayerPed(-1)) return;
     void* wanted = FindPlayerWanted(-1);
     if(!wanted) return;
 
@@ -90,6 +91,7 @@ extern "C" void OnModLoad()
     ScreenW          = (GetInt_t)aml->GetSym(h, "_Z17OS_ScreenGetWidthv");
     ScreenH          = (GetInt_t)aml->GetSym(h, "_Z18OS_ScreenGetHeightv");
     FindPlayerWanted = (FindPlayerWanted_t)aml->GetSym(h, "_Z16FindPlayerWantedi");
+    FindPlayerPed    = (FindPlayerPed_t)aml->GetSym(h, "_Z13FindPlayerPedi");
     SetFontStyle     = (U8_t)aml->GetSym(h, "_ZN5CFont12SetFontStyleEh");
     SetProportional  = (U8_t)aml->GetSym(h, "_ZN5CFont15SetProportionalEh");
     SetJustify       = (U8_t)aml->GetSym(h, "_ZN5CFont10SetJustifyEh");
@@ -105,7 +107,7 @@ extern "C" void OnModLoad()
     g_currArea       = (int*)aml->GetSym(h, "_ZN5CGame8currAreaE");
     g_wantsHud       = (uint8_t*)aml->GetSym(h, "_ZN4CHud19m_Wants_To_Draw_HudE");
 
-    if(!ScreenW || !ScreenH || !FindPlayerWanted || !SetFontStyle || !SetProportional ||
+    if(!ScreenW || !ScreenH || !FindPlayerWanted || !FindPlayerPed || !SetFontStyle || !SetProportional ||
        !SetJustify || !SetOrientation || !SetEdge || !SetScale || !SetWrapx || !SetColor ||
        !SetDropColor || !SetBackground || !RenderFontBuffer || !PrintString) return;
 
