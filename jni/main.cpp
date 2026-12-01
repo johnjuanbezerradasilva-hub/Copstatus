@@ -5,7 +5,7 @@
 #include <stdio.h>
 #include <math.h>
 
-MYMODCFG(local.copstatus, CopStatus, 2.0, user)
+MYMODCFG(local.copstatus, CopStatus, 2.1, user)
 
 // ===================== AJUSTES (edite aqui) =====================
 #define POS_X            50.0f
@@ -14,14 +14,22 @@ MYMODCFG(local.copstatus, CopStatus, 2.0, user)
 #define GIVEUP_SECONDS   60
 #define FAR_DISTANCE    150.0f
 #define SIGHT_ARC         2.0f
+
+// Chaves de teste: comece com 0 e 0. Se funcionar, ligue uma de cada vez.
+#define USE_SIGHT         0
+#define USE_GIVEUP        0
 // ================================================================
 
 typedef int   (*GetInt_t)();
 typedef void* (*FindPlayerWanted_t)(int);
 typedef void* (*FindPlayerPed_t)(int);
+#if USE_GIVEUP
 typedef void  (*FindPlayerCoors_t)(float* out, int id);
-typedef uint8_t (*CanSee_t)(void* ped, void* entity, float arc);
 typedef void  (*SetWanted_t)(void* wanted, int level);
+#endif
+#if USE_SIGHT
+typedef uint8_t (*CanSee_t)(void* ped, void* entity, float arc);
+#endif
 typedef void  (*U8_t)(uint8_t);
 typedef void  (*S8_t)(int8_t);
 typedef void  (*F_t)(float);
@@ -34,9 +42,13 @@ typedef void  (*Print_t)(float, float, uint16_t*);
 static GetInt_t ScreenW, ScreenH;
 static FindPlayerWanted_t FindPlayerWanted;
 static FindPlayerPed_t FindPlayerPed;
+#if USE_GIVEUP
 static FindPlayerCoors_t FindPlayerCoors;
-static CanSee_t CanSeeEntity;
 static SetWanted_t SetWantedLevel;
+#endif
+#if USE_SIGHT
+static CanSee_t CanSeeEntity;
+#endif
 static U8_t SetFontStyle, SetProportional, SetJustify, SetOrientation;
 static S8_t SetEdge;
 static F_t  SetScale, SetWrapx;
@@ -99,7 +111,9 @@ DECL_HOOKv(CHud_Draw)
     }
 
     float pos[3] = {0, 0, 0};
+#if USE_GIVEUP
     FindPlayerCoors(pos, -1);
+#endif
 
     if(g_prevLevel <= 0)
     {
@@ -115,7 +129,9 @@ DECL_HOOKv(CHud_Draw)
         void* cop = *(void**)(wanted + 0x1F4 + 4 * i);
         if(!cop || (uintptr_t)cop < 0x10000 || cop == player) continue;
         ++cops;
+#if USE_SIGHT
         if(CanSeeEntity(cop, player, SIGHT_ARC)) seen = true;
+#endif
     }
 
     if(seen)
@@ -124,6 +140,7 @@ DECL_HOOKv(CHud_Draw)
         g_lastSeenPos[0] = pos[0]; g_lastSeenPos[1] = pos[1]; g_lastSeenPos[2] = pos[2];
     }
 
+#if USE_GIVEUP
     uint32_t unseenMs = now - g_lastSeenMs;
     if(!seen && level > 1 && unseenMs >= (uint32_t)GIVEUP_SECONDS * 1000)
     {
@@ -135,6 +152,7 @@ DECL_HOOKv(CHud_Draw)
             g_lastSeenMs = now;
         }
     }
+#endif
 
     char buf[48];
     if(g_currArea && *g_currArea != 0)
@@ -164,9 +182,15 @@ extern "C" void OnModLoad()
     ScreenH          = (GetInt_t)aml->GetSym(h, "_Z18OS_ScreenGetHeightv");
     FindPlayerWanted = (FindPlayerWanted_t)aml->GetSym(h, "_Z16FindPlayerWantedi");
     FindPlayerPed    = (FindPlayerPed_t)aml->GetSym(h, "_Z13FindPlayerPedi");
+#if USE_GIVEUP
     FindPlayerCoors  = (FindPlayerCoors_t)aml->GetSym(h, "_Z15FindPlayerCoorsi");
-    CanSeeEntity     = (CanSee_t)aml->GetSym(h, "_ZN4CPed12CanSeeEntityEP7CEntityf");
     SetWantedLevel   = (SetWanted_t)aml->GetSym(h, "_ZN7CWanted14SetWantedLevelEi");
+    if(!FindPlayerCoors || !SetWantedLevel) return;
+#endif
+#if USE_SIGHT
+    CanSeeEntity     = (CanSee_t)aml->GetSym(h, "_ZN4CPed12CanSeeEntityEP7CEntityf");
+    if(!CanSeeEntity) return;
+#endif
     SetFontStyle     = (U8_t)aml->GetSym(h, "_ZN5CFont12SetFontStyleEh");
     SetProportional  = (U8_t)aml->GetSym(h, "_ZN5CFont15SetProportionalEh");
     SetJustify       = (U8_t)aml->GetSym(h, "_ZN5CFont10SetJustifyEh");
@@ -183,8 +207,8 @@ extern "C" void OnModLoad()
     g_wantsHud       = (uint8_t*)aml->GetSym(h, "_ZN4CHud19m_Wants_To_Draw_HudE");
     g_timeMs         = (uint32_t*)aml->GetSym(h, "_ZN6CTimer22m_snTimeInMillisecondsE");
 
-    if(!ScreenW || !ScreenH || !FindPlayerWanted || !FindPlayerPed || !FindPlayerCoors ||
-       !CanSeeEntity || !SetWantedLevel || !g_timeMs || !SetFontStyle || !SetProportional ||
+    if(!ScreenW || !ScreenH || !FindPlayerWanted || !FindPlayerPed ||
+       !g_timeMs || !SetFontStyle || !SetProportional ||
        !SetJustify || !SetOrientation || !SetEdge || !SetScale || !SetWrapx || !SetColor ||
        !SetDropColor || !SetBackground || !RenderFontBuffer || !PrintString) return;
 
