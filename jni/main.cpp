@@ -2,6 +2,7 @@
 #include <mod/logger.h>
 #include <mod/config.h>
 #include <stdint.h>
+#include <math.h>
 
 MYMODCFG(local.dynamicpursuit, DynamicPursuit, 1.0, user)
 
@@ -9,8 +10,10 @@ MYMODCFG(local.dynamicpursuit, DynamicPursuit, 1.0, user)
 #define ORDER_CD_MS      2200
 #define SIGHT_COP_DIST   75.0f
 #define SIGHT_HELI_DIST  135.0f
+#define DISGUISE_DIST    8.0f
 #define BASE_EVADE_MS    15000
 #define EXTRA_EVADE_MS   7000
+#define HELI_ORBIT_R     38.0f
 #define PED_TYPE_COP     6
 
 struct CVector { float x, y, z; };
@@ -24,6 +27,7 @@ typedef void*   (*DrivePt_t)(void*, void*, const CVector*, float, int, int, floa
 typedef void*   (*GoToPt_t)(void*, int, const CVector*, float, float, bool, bool);
 typedef void*   (*KillPed_t)(void*, void*, int, uint32_t, uint32_t, uint32_t, int);
 typedef void    (*SetTask_t)(void*, void*, int, bool);
+typedef void    (*HeliSteer_t)(void*);
 
 static Bool1_t IsAlive;
 static Wanted_t FindWanted;
@@ -35,12 +39,14 @@ static DrivePt_t DrivePtC;
 static GoToPt_t GoToStandC;
 static KillPed_t KillPedC;
 static SetTask_t SetTask;
+static HeliSteer_t HeliToCoors = nullptr;
 static uint32_t *g_timeMs = nullptr, g_vtAuto = 0, g_vtHeli = 0;
 static uint8_t **g_pedPool = nullptr, **g_vehPool = nullptr;
 
 static void* g_lastPlayer = nullptr;
+static uint8_t* g_knownVeh = nullptr;
 static uint32_t g_lastScan = 0, g_evadeStart = 0, g_lastOrder = 0, g_lastMsg = 0;
-static bool g_searching = false;
+static bool g_searching = false, g_disguised = false, g_hadSight = false;
 static CVector g_lastSeen = {0, 0, 0};
 
 static void Say(const char* txt) {
@@ -64,10 +70,32 @@ static bool GivePrimary(void* p, void* t) {
 }
 
 static bool HasSight(const CVector& from, const CVector& to, float maxD) {
+    if(maxD <= 0.0f) return false;
     float dx = to.x - from.x, dy = to.y - from.y, dz = to.z - from.z;
     if(dx*dx + dy*dy + dz*dz > maxD*maxD) return false;
     CVector a = {from.x, from.y, from.z + 0.8f}, b = {to.x, to.y, to.z + 0.8f};
     return LineOfSightClear(&a, &b, true, true, false, true, false, false, false) != 0;
+}
+
+static void OrbitSearchHeli(void* heli) {
+    float ang = (float)(*g_timeMs) * 0.0007f;
+    CVector* dst = (CVector*)((uint8_t*)heli + 0x3F0);
+    dst->x = g_lastSeen.x + cosf(ang) * HELI_ORBIT_R;
+    dst->y = g_lastSeen.y + sinf(ang) * HELI_ORBIT_R;
+    dst->z = g_lastSeen.z + 32.0f;
+    HeliToCoors(heli);
+}
+
+DECL_HOOKv(SteerHeliFlyAway, void* heli)
+{
+    if(g_searching && HeliToCoors) { OrbitSearchHeli(heli); return; }
+    SteerHeliFlyAway(heli);
+}
+
+DECL_HOOKv(SteerHeliAsPolice, void* heli)
+{
+    if(g_searching && HeliToCoors) { OrbitSearchHeli(heli); return; }
+    SteerHeliAsPolice(heli);
 }
 
 DECL_HOOKv(PlayerPed_ProcessControl, void* self)
@@ -75,7 +103,8 @@ DECL_HOOKv(PlayerPed_ProcessControl, void* self)
     PlayerPed_ProcessControl(self);
     uint32_t now = *g_timeMs;
     if(self != g_lastPlayer || now < g_lastScan) {
-        g_lastPlayer = self; g_lastScan = now; g_evadeStart = 0; g_searching = false;
+        g_lastPlayer = self; g_lastScan = now; g_evadeStart = 0;
+        g_searching = false; g_disguised = false; g_hadSight = false; g_knownVeh = nullptr;
         return;
     }
     if(now - g_lastScan < SCAN_MS) return;
@@ -84,7 +113,7 @@ DECL_HOOKv(PlayerPed_ProcessControl, void* self)
     uint8_t* w = (uint8_t*)FindWanted(-1);
     int stars = w ? *(int*)(w + 0x2C) : 0;
     if(stars <= 0) {
-        g_evadeStart = 0; g_searching = false;
+        g_evadeStart = 0; g_searching = false; g_disguised = false; g_hadSight = false; g_knownVeh = nullptr;
         return;
     }
 
@@ -93,6 +122,18 @@ DECL_HOOKv(PlayerPed_ProcessControl, void* self)
     uint8_t* pMat = *(uint8_t**)((uint8_t*)(pVeh ? (void*)pVeh : self) + 0x14);
     const float* pRgt = pMat ? (const float*)(pMat + 0x00) : nullptr;
     const float* pFwd = pMat ? (const float*)(pMat + 0x10) : nullptr;
+
+    if(g_hadSight && pVeh && pVeh != g_knownVeh) {
+        if(!g_disguised) {
+            g_disguised = true;
+            if(now - g_lastMsg > 2500) { Say("Veiculo desconhecido! Policia nao te reconhece."); g_lastMsg = now; }
+        }
+    } else if(!pVeh || pVeh == g_knownVeh) {
+        g_disguised = false;
+    }
+
+    float copRange = g_disguised ? DISGUISE_DIST : SIGHT_COP_DIST;
+    float heliRange = g_disguised ? 0.0f : SIGHT_HELI_DIST;
 
     uint8_t* pp = g_pedPool ? *g_pedPool : nullptr;
     uint8_t* vp = g_vehPool ? *g_vehPool : nullptr;
@@ -107,12 +148,12 @@ DECL_HOOKv(PlayerPed_ProcessControl, void* self)
                 uint8_t* p = obj + (size_t)i * 0x7CC;
                 if(p == self || !IsAlive(p) || PedType(p) != PED_TYPE_COP) continue;
                 CVector cPos; GetPos(p, &cPos);
-                if(HasSight(cPos, pPos, SIGHT_COP_DIST)) { spotted = true; break; }
+                if(HasSight(cPos, pPos, copRange)) { spotted = true; break; }
             }
         }
     }
 
-    if(!spotted && vp) {
+    if(!spotted && vp && heliRange > 0.0f) {
         uint8_t* vObj = *(uint8_t**)vp, *vFlg = *(uint8_t**)(vp + 4); int vSz = *(int*)(vp + 8);
         if(vObj && vFlg && vSz > 0) {
             if(vSz > 110) vSz = 110;
@@ -121,14 +162,14 @@ DECL_HOOKv(PlayerPed_ProcessControl, void* self)
                 uint8_t* v = vObj + (size_t)i * 0xA2C;
                 if(*(uint32_t*)v != g_vtHeli) continue;
                 CVector hPos; GetPos(v, &hPos);
-                if(HasSight(hPos, pPos, SIGHT_HELI_DIST)) { spotted = true; break; }
+                if(HasSight(hPos, pPos, heliRange)) { spotted = true; break; }
             }
         }
     }
 
     if(spotted) {
-        g_lastSeen = pPos;
-        g_evadeStart = 0;
+        g_hadSight = true; g_knownVeh = pVeh; g_disguised = false;
+        g_lastSeen = pPos; g_evadeStart = 0;
         if(g_searching) {
             g_searching = false;
             if(now - g_lastMsg > 3000) { Say("Policia avistou voce!"); g_lastMsg = now; }
@@ -138,12 +179,12 @@ DECL_HOOKv(PlayerPed_ProcessControl, void* self)
             g_evadeStart = now;
             if(g_lastSeen.x == 0 && g_lastSeen.y == 0) g_lastSeen = pPos;
             g_searching = true;
-            if(now - g_lastMsg > 3000) { Say("Fora de vista! Policia procurando na area..."); g_lastMsg = now; }
+            if(!g_disguised && now - g_lastMsg > 3000) { Say("Fora de vista! Policia procurando na area..."); g_lastMsg = now; }
         }
         uint32_t evadeLimit = (uint32_t)(BASE_EVADE_MS + stars * EXTRA_EVADE_MS);
         if(now - g_evadeStart >= evadeLimit) {
             SetWantedLevel(w, 0);
-            g_evadeStart = 0; g_searching = false;
+            g_evadeStart = 0; g_searching = false; g_disguised = false; g_hadSight = false; g_knownVeh = nullptr;
             Say("Voce despistou a policia!");
             return;
         }
@@ -212,5 +253,8 @@ extern "C" void OnModLoad()
     SYM(GoToStandC, GoToPt_t, "_ZN34CTaskComplexGoToPointAndStandStillC1EiRK7CVectorffbb");
     SYM(KillPedC, KillPed_t, "_ZN25CTaskComplexKillPedOnFootC1EP4CPedijjji");
     SYM(SetTask, SetTask_t, "_ZN12CTaskManager7SetTaskEP5CTaskib");
+    SYM(HeliToCoors, HeliSteer_t, "_ZN8CCarCtrl29SteerAIHeliTowardsTargetCoorsEP11CAutomobile");
+    HOOKSYM(SteerHeliFlyAway, h, "_ZN8CCarCtrl31SteerAIHeliFlyingAwayFromPlayerEP11CAutomobile");
+    HOOKSYM(SteerHeliAsPolice, h, "_ZN8CCarCtrl23SteerAIHeliAsPoliceHeliEP11CAutomobile");
     HOOKSYM(PlayerPed_ProcessControl, h, "_ZN10CPlayerPed14ProcessControlEv");
 }
