@@ -4,152 +4,120 @@
 #include <stdint.h>
 #include <math.h>
 
-MYMODCFG(local.crimesystem, CrimeSystem, 1.0, user)
+MYMODCFG(local.copkillerresponse, CopKillerResponse, 1.0, user)
 
-// Configuracoes equivalentes ao csystem.ini
-#define MARKERS_ENABLED  1
-#define TIPOFF_ENABLED   1
-#define SCAN_MS          450
-#define ORDER_CD_MS      2000
-#define SIGHT_COP_DIST   75.0f
-#define SIGHT_HELI_DIST  140.0f
-#define TIPOFF_DIST      18.0f
-#define ESCAPE_AREA_DIST 105.0f
-#define BASE_EVADE_MS    16000
-#define EXTRA_EVADE_MS   6000
-#define MAX_BLIPS        12
+#define MAX_EVENTS   2
+#define SCAN_MS      500
+#define SPAWN_DIST   48.0f
+#define ENGAGE_DIST  18.0f
+#define PED_TYPE_COP 6
 
 struct CVector { float x, y, z; };
 typedef uint8_t (*Bool1_t)(void*);
 typedef int     (*GetRef_t)(void*);
-typedef void*   (*GetPedH_t)(int);
-typedef void*   (*GetPad_t)(int);
-typedef uint8_t (*GetWep_t)(void*, void*, bool);
-typedef uint8_t (*CarGun_t)(void*, bool, bool);
-typedef void*   (*Wanted_t)(int);
-typedef void    (*SetWanted_t)(void*, int);
-typedef void    (*Help_t)(const char*, uint16_t*, bool, bool, bool, unsigned);
-typedef void    (*AddMsgQ_t)(const char*, uint16_t*, uint32_t, uint16_t, bool);
-typedef uint8_t (*Los_t)(const CVector*, const CVector*, bool, bool, bool, bool, bool, bool, bool);
-typedef int     (*EntBlip_t)(int, int, uint32_t, int, char*);
-typedef void    (*BlipCol_t)(int, uint32_t);
-typedef void    (*BlipScl_t)(int, int);
-typedef void    (*ClrBlip_t)(int);
+typedef void*   (*GetEnt_t)(int);
+typedef void    (*ReqMdl_t)(int, int);
+typedef void    (*LoadMdls_t)(bool);
+typedef float   (*GroundZ_t)(float, float);
+typedef void*   (*MakeCar_t)(int, CVector, uint8_t);
+typedef void*   (*AddPed_t)(int, uint32_t, const CVector*, bool);
 typedef void*   (*TaskNew_t)(unsigned);
 typedef void*   (*DrivePt_t)(void*, void*, const CVector*, float, int, int, float, int);
-typedef void*   (*GoToPt_t)(void*, int, const CVector*, float, float, bool, bool);
+typedef void*   (*LeaveCar_t)(void*, void*, int, int, bool, bool);
 typedef void*   (*KillPed_t)(void*, void*, int, uint32_t, uint32_t, uint32_t, int);
 typedef void    (*SetTask_t)(void*, void*, int, bool);
-typedef void    (*HeliSteer_t)(void*);
+typedef void*   (*InDrvC_t)(void*, void*, void*);
+typedef void*   (*InPasC_t)(void*, void*, int, void*);
+typedef uint8_t (*TaskProc_t)(void*, void*);
+typedef void*   (*TaskDtor_t)(void*);
 
-static Bool1_t IsAlive; static GetRef_t GetPedRef; static GetPedH_t GetPedH;
-static GetPad_t GetPad; static GetWep_t GetWeapon; static CarGun_t GetCarGunFired;
-static Wanted_t FindWanted; static SetWanted_t SetWantedLevel, SetWantedNoDrop;
-static Help_t SetHelp; static AddMsgQ_t AddMsgQ; static Los_t LineOfSightClear;
-static EntBlip_t SetEntBlip; static BlipCol_t ChangeBlipCol; static BlipScl_t ChangeBlipScl; static ClrBlip_t ClearBlip;
-static TaskNew_t TaskNew; static DrivePt_t DrivePtC; static GoToPt_t GoToStandC;
-static KillPed_t KillPedC; static SetTask_t SetTask; static HeliSteer_t HeliToCoors = nullptr;
-static uint32_t *g_timeMs = nullptr, g_vtAuto = 0, g_vtBike = 0, g_vtHeli = 0;
-static uint8_t **g_pedPool = nullptr, **g_vehPool = nullptr;
+static Bool1_t IsAlive; static GetRef_t GetPedRef, GetVehRef; static GetEnt_t GetPedH, GetVehH;
+static ReqMdl_t ReqModel; static LoadMdls_t LoadModels; static GroundZ_t FindGroundZ;
+static MakeCar_t CreateCar; static AddPed_t PopAddPed;
+static TaskNew_t TaskNew; static DrivePt_t DrivePtC; static LeaveCar_t LeaveCarC; static KillPed_t KillPedC;
+static SetTask_t SetTask;
+static InDrvC_t InDrvC; static TaskProc_t InDrvP; static TaskDtor_t InDrvD;
+static InPasC_t InPasC; static TaskProc_t InPasP; static TaskDtor_t InPasD;
+static uint32_t* g_timeMs = nullptr; static uint8_t** g_pedPool = nullptr; static void** g_modelPtrs = nullptr;
 
-// Estado: 0=Inocente, 1=Disturbio/Crime, 2=Procurando, 3=FugindoBusca, 4=Denuncia, 5=AVista, 6=Heli, 7=Comprometido
 static void* g_lastPlayer = nullptr;
-static uint32_t g_lastScan = 0, g_evadeProgress = 0, g_lastOrder = 0, g_lastStatusMs = 0, g_tipStartMs = 0;
-static int g_status = 0, g_lastShownStatus = -1, g_lastStars = 0, g_patrolStep = 0, g_tipPedRef = 0;
-static bool g_searching = false, g_areaHintShown = false;
-static CVector g_lastSeen = {0, 0, 0};
+static uint32_t g_lastScan = 0;
 
-struct CopBlip { int pedRef, blipId; uint32_t col; };
-static CopBlip g_blips[MAX_BLIPS];
+struct SquadUnit { int vehRef, cop1Ref, cop2Ref; bool dismounted; };
+struct Event { int killerRef; uint32_t orderMs, endMs; SquadUnit units[3]; };
+static Event g_ev[MAX_EVENTS];
 
-static void ToW(const char* s, uint16_t* w, int mx) {
-    int i = 0; for(; s[i] && i < mx - 1; ++i) w[i] = (uint16_t)(uint8_t)s[i]; w[i] = 0;
-}
-static void Say(const char* txt) { uint16_t w[128]; ToW(txt, w, 128); SetHelp("CRSYS", w, true, false, false, 2600); }
-static void Sub(const char* txt) { uint16_t w[140]; ToW(txt, w, 140); AddMsgQ(nullptr, w, 4000, 0, false); }
 static void GetPos(void* e, CVector* o) {
     uint8_t* m = *(uint8_t**)((uint8_t*)e + 0x14);
     const float* p = m ? (const float*)(m + 0x30) : (const float*)((uint8_t*)e + 4);
     o->x = p[0]; o->y = p[1]; o->z = p[2];
 }
-static inline void* Drv(uint8_t* v) { return *(void**)(v + 0x464); }
 static inline uint8_t* Veh(void* p) { return *(uint8_t**)((uint8_t*)p + 0x590); }
-static inline uint8_t* Intel(void* p) { return *(uint8_t**)((uint8_t*)p + 0x440); }
 static inline int PedType(void* p) { return *(int*)((uint8_t*)p + 0x59C); }
-static inline bool IsDriveVeh(uint8_t* v) { uint32_t vt = *(uint32_t*)v; return vt == g_vtAuto || vt == g_vtBike; }
-static inline float Dist2(const CVector& a, const CVector& b) {
-    float dx = a.x-b.x, dy = a.y-b.y, dz = a.z-b.z; return dx*dx + dy*dy + dz*dz;
-}
-static void GivePrimary(void* p, void* t) { uint8_t* in = Intel(p); if(in && t) SetTask(in + 4, t, 3, false); }
+static void GivePrimary(void* p, void* t) { uint8_t* in = *(uint8_t**)((uint8_t*)p + 0x440); if(in && t) SetTask(in + 4, t, 3, false); }
+static void WarpDrv(void* p, void* v) { alignas(8) uint8_t b[0x80]; InDrvC(b, v, nullptr); InDrvP(b, p); InDrvD(b); }
+static void WarpPas(void* p, void* v, int s) { alignas(8) uint8_t b[0x80]; InPasC(b, v, s, nullptr); InPasP(b, p); InPasD(b); }
 
-static bool HasSight(void* ent, const CVector& from, const CVector& to, float maxD, float zOff, bool cone) {
-    float d2 = Dist2(from, to);
-    if(maxD <= 0.0f || d2 > maxD*maxD) return false;
-    if(cone && d2 > 144.0f) {
-        uint8_t* m = *(uint8_t**)((uint8_t*)ent + 0x14);
-        if(m) {
-            const float* fwd = (const float*)(m + 0x10);
-            float dx = to.x - from.x, dy = to.y - from.y;
-            if((dx*fwd[0] + dy*fwd[1]) <= 0.2f * sqrtf(d2)) return false;
+static bool IsPoolPed(void* ptr) {
+    if(!ptr || !g_pedPool || !*g_pedPool) return false;
+    uint8_t *pp = *g_pedPool, *obj = *(uint8_t**)pp, *flg = *(uint8_t**)(pp + 4); int sz = *(int*)(pp + 8);
+    if(!obj || !flg || sz <= 0) return false; if(sz > 140) sz = 140;
+    uintptr_t p = (uintptr_t)ptr, b = (uintptr_t)obj;
+    if(p < b || p >= b + (uintptr_t)sz * 0x7CC || (p - b) % 0x7CC != 0) return false;
+    return !(flg[(p - b) / 0x7CC] & 0x80);
+}
+
+static void SpawnPoliceResponse(Event& ev, void* killer, uint32_t now) {
+    if(!g_modelPtrs[596]) ReqModel(596, 2);
+    if(!g_modelPtrs[280]) ReqModel(280, 2);
+    if(!g_modelPtrs[596] || !g_modelPtrs[280]) LoadModels(false);
+    if(!g_modelPtrs[596] || !g_modelPtrs[280]) return;
+
+    CVector kPos; GetPos(killer, &kPos);
+    static const float angs[3] = { 0.0f, 2.094f, 4.188f };
+
+    for(int i = 0; i < 3; ++i) {
+        float x = kPos.x + cosf(angs[i]) * SPAWN_DIST;
+        float y = kPos.y + sinf(angs[i]) * SPAWN_DIST;
+        float z = FindGroundZ(x, y) + 0.6f;
+        CVector sp = {x, y, z};
+
+        void* car = CreateCar(596, sp, 1);
+        if(!car) continue;
+        void* c1 = PopAddPed(PED_TYPE_COP, 280, &sp, false);
+        void* c2 = PopAddPed(PED_TYPE_COP, 280, &sp, false);
+        if(c1) WarpDrv(c1, car);
+        if(c2) WarpPas(c2, car, 0);
+
+        ev.units[i] = { GetVehRef(car), c1 ? GetPedRef(c1) : 0, c2 ? GetPedRef(c2) : 0, false };
+        if(c1) {
+            void* dt = TaskNew(0x90);
+            if(dt) { DrivePtC(dt, car, &kPos, 32.0f, 0, 0, 10.0f, 2); GivePrimary(c1, dt); }
         }
     }
-    CVector a = {from.x, from.y, from.z + zOff}, b = {to.x, to.y, to.z + 0.55f};
-    return LineOfSightClear(&a, &b, true, false, false, true, true, false, false) != 0;
+    ev.orderMs = now;
 }
 
-static void ClearAllBlips() {
-    for(int i = 0; i < MAX_BLIPS; ++i) {
-        if(g_blips[i].blipId != -1) { ClearBlip(g_blips[i].blipId); g_blips[i].blipId = -1; }
-        g_blips[i].pedRef = 0;
-    }
-}
+DECL_HOOKv(ComputeDamageResponse, void* self, void* victim, void* dmgResp, bool speak)
+{
+    ComputeDamageResponse(self, victim, dmgResp, speak);
+    if(!self || !g_lastPlayer || !IsPoolPed(victim) || PedType(victim) != PED_TYPE_COP) return;
+    if(IsAlive(victim) && *(float*)((uint8_t*)victim + 0x544) > 0.0f) return;
 
-static void UpdateCopBlip(int pedRef, uint32_t col) {
-#if MARKERS_ENABLED
-    for(int i = 0; i < MAX_BLIPS; ++i) {
-        if(g_blips[i].pedRef == pedRef && g_blips[i].blipId != -1) {
-            if(g_blips[i].col != col) { ChangeBlipCol(g_blips[i].blipId, col); g_blips[i].col = col; }
+    void* atk = *(void**)self;
+    if(!IsPoolPed(atk) || atk == g_lastPlayer || !IsAlive(atk) || PedType(atk) == PED_TYPE_COP) return;
+
+    int kRef = GetPedRef(atk);
+    for(int i = 0; i < MAX_EVENTS; ++i) if(g_ev[i].killerRef == kRef) return;
+    for(int i = 0; i < MAX_EVENTS; ++i) {
+        if(!g_ev[i].killerRef) {
+            g_ev[i].killerRef = kRef;
+            g_ev[i].endMs = *g_timeMs + 45000;
+            g_ev[i].orderMs = 0;
+            for(int u = 0; u < 3; ++u) g_ev[i].units[u] = {0, 0, 0, false};
             return;
         }
     }
-    for(int i = 0; i < MAX_BLIPS; ++i) {
-        if(!g_blips[i].pedRef) {
-            int id = SetEntBlip(2, pedRef, col, 2, nullptr);
-            if(id != -1) { ChangeBlipScl(id, 1); g_blips[i] = {pedRef, id, col}; }
-            return;
-        }
-    }
-#endif
-}
-
-static void OrbitSearchHeli(void* heli) {
-    float ang = (float)(*g_timeMs) * 0.00075f;
-    CVector* dst = (CVector*)((uint8_t*)heli + 0x3F0);
-    dst->x = g_lastSeen.x + cosf(ang) * 40.0f;
-    dst->y = g_lastSeen.y + sinf(ang) * 40.0f;
-    dst->z = g_lastSeen.z + 32.0f;
-    HeliToCoors(heli);
-}
-DECL_HOOKv(SteerHeliFlyAway, void* heli) { if(g_searching && HeliToCoors) OrbitSearchHeli(heli); else SteerHeliFlyAway(heli); }
-DECL_HOOKv(SteerHeliAsPolice, void* heli) { if(g_searching && HeliToCoors) OrbitSearchHeli(heli); else SteerHeliAsPolice(heli); }
-
-static const char* StatusText(int st, int stars) {
-    switch(st) {
-        case 1: return (stars >= 2) ? "Procurado: Crime Grave Reportado" : "Procurado: Disturbio Reportado";
-        case 2: return "Procurado: Procurando na Area";
-        case 3: return "Procurado: Fugindo da Busca";
-        case 4: return "Procurado: Denuncia de Pedestre!";
-        case 5: return "Procurado: A Vista (Hostil)";
-        case 6: return "Procurado: Avistado pelo Helicoptero";
-        case 7: return "Procurado: Local Comprometido!";
-        default: return "Status: Inocente";
-    }
-}
-
-static void ResetState() {
-    ClearAllBlips();
-    g_evadeProgress = 0; g_searching = false; g_areaHintShown = false;
-    g_lastStars = 0; g_tipPedRef = 0; g_tipStartMs = 0; g_status = 0;
 }
 
 DECL_HOOKv(PlayerPed_ProcessControl, void* self)
@@ -157,148 +125,43 @@ DECL_HOOKv(PlayerPed_ProcessControl, void* self)
     PlayerPed_ProcessControl(self);
     uint32_t now = *g_timeMs;
     if(self != g_lastPlayer || now < g_lastScan) {
-        g_lastPlayer = self; g_lastScan = now; g_lastShownStatus = -1; ResetState(); return;
+        g_lastPlayer = self; g_lastScan = now;
+        for(int i = 0; i < MAX_EVENTS; ++i) g_ev[i].killerRef = 0;
+        return;
     }
     if(now - g_lastScan < SCAN_MS) return;
-    uint32_t dt = now - g_lastScan;
     g_lastScan = now;
 
-    uint8_t* w = (uint8_t*)FindWanted(-1);
-    int stars = w ? *(int*)(w + 0x2C) : 0;
-    if(stars <= 0) {
-        if(g_searching && g_lastStars > 0 && w) { SetWantedNoDrop(w, g_lastStars); stars = g_lastStars; }
-        else {
-            if(g_lastShownStatus > 0) { Say("Status: Inocente"); g_lastShownStatus = 0; }
-            ResetState(); return;
-        }
-    } else g_lastStars = stars;
+    for(int i = 0; i < MAX_EVENTS; ++i) {
+        Event& ev = g_ev[i];
+        if(!ev.killerRef) continue;
+        void* killer = GetPedH(ev.killerRef);
+        if(!killer || !IsAlive(killer) || now >= ev.endMs) { ev.killerRef = 0; continue; }
 
-    // Limpa blips de policiais mortos
-    for(int i = 0; i < MAX_BLIPS; ++i) {
-        if(g_blips[i].pedRef) {
-            void* cp = GetPedH(g_blips[i].pedRef);
-            if(!cp || !IsAlive(cp)) { ClearBlip(g_blips[i].blipId); g_blips[i].blipId = -1; g_blips[i].pedRef = 0; }
-        }
-    }
+        if(!ev.orderMs) { SpawnPoliceResponse(ev, killer, now); continue; }
+        if(now - ev.orderMs < 2000) continue;
+        ev.orderMs = now;
 
-    CVector pPos; GetPos(self, &pPos);
-    uint8_t* pVeh = Veh(self);
-    void* refEnt = pVeh ? (void*)pVeh : self;
-    uint8_t* pMat = *(uint8_t**)((uint8_t*)refEnt + 0x14);
-    const float* pRgt = pMat ? (const float*)(pMat + 0x00) : nullptr;
-    const float* pFwd = pMat ? (const float*)(pMat + 0x10) : nullptr;
-
-    uint8_t *pp = g_pedPool ? *g_pedPool : nullptr, *vp = g_vehPool ? *g_vehPool : nullptr;
-    bool copSight = false, heliSight = false, tipOff = false;
-
-    if(pp) {
-        uint8_t *obj = *(uint8_t**)pp, *flg = *(uint8_t**)(pp + 4); int sz = *(int*)(pp + 8);
-        if(obj && flg && sz > 0) {
-            if(sz > 140) sz = 140;
-            for(int i = 0; i < sz; ++i) {
-                if(flg[i] & 0x80) continue;
-                uint8_t* p = obj + (size_t)i * 0x7CC;
-                if(p == self || !IsAlive(p)) continue;
-                int pt = PedType(p);
-                if(pt == 6) {
-                    uint8_t* cv = Veh(p);
-                    void* sEnt = cv ? (void*)cv : p;
-                    CVector cPos; GetPos(sEnt, &cPos);
-                    bool sees = HasSight(sEnt, cPos, pPos, SIGHT_COP_DIST, 0.55f, true);
-                    if(sees) copSight = true;
-                    if(Dist2(cPos, pPos) <= 10000.0f) UpdateCopBlip(GetPedRef(p), sees ? 0 : 3);
+        CVector kPos; GetPos(killer, &kPos);
+        for(int u = 0; u < 3; ++u) {
+            SquadUnit& su = ev.units[u];
+            void* car = su.vehRef ? GetVehH(su.vehRef) : nullptr;
+            void* c1 = su.cop1Ref ? GetPedH(su.cop1Ref) : nullptr;
+            void* c2 = su.cop2Ref ? GetPedH(su.cop2Ref) : nullptr;
+            if(!su.dismounted && car && c1 && IsAlive(c1)) {
+                CVector vPos; GetPos(car, &vPos);
+                float dx = kPos.x-vPos.x, dy = kPos.y-vPos.y;
+                if(dx*dx + dy*dy <= ENGAGE_DIST * ENGAGE_DIST) {
+                    su.dismounted = true;
+                    if(Veh(c1)) { void* t = TaskNew(0x80); if(t) { LeaveCarC(t, car, 0, 0, true, false); GivePrimary(c1, t); } }
+                    if(c2 && IsAlive(c2) && Veh(c2)) { void* t = TaskNew(0x80); if(t) { LeaveCarC(t, car, 0, 0, true, false); GivePrimary(c2, t); } }
+                } else {
+                    void* dt = TaskNew(0x90);
+                    if(dt) { DrivePtC(dt, car, &kPos, 32.0f, 0, 0, 10.0f, 2); GivePrimary(c1, dt); }
                 }
-#if TIPOFF_ENABLED
-                else if(!copSight && (pt == 4 || pt == 5)) {
-                    CVector cPos; GetPos(p, &cPos);
-                    if(HasSight(p, cPos, pPos, TIPOFF_DIST, 0.55f, true)) {
-                        int ref = GetPedRef(p);
-                        if(g_tipPedRef != ref) { g_tipPedRef = ref; g_tipStartMs = now; }
-                        else if(now - g_tipStartMs >= 2400) { tipOff = true; g_tipStartMs = now; }
-                    }
-                }
-#endif
-            }
-        }
-    }
-    if(vp) {
-        uint8_t *vObj = *(uint8_t**)vp, *vFlg = *(uint8_t**)(vp + 4); int vSz = *(int*)(vp + 8);
-        if(vObj && vFlg && vSz > 0) {
-            if(vSz > 110) vSz = 110;
-            for(int i = 0; i < vSz; ++i) {
-                if(vFlg[i] & 0x80) continue;
-                uint8_t* v = vObj + (size_t)i * 0xA2C;
-                if(*(uint32_t*)v != g_vtHeli) continue;
-                CVector hPos; GetPos(v, &hPos);
-                if(HasSight(v, hPos, pPos, SIGHT_HELI_DIST, -2.5f, false)) { heliSight = true; break; }
-            }
-        }
-    }
-
-    bool spotted = copSight || heliSight;
-    if(spotted || tipOff) {
-        g_lastSeen = pPos; g_evadeProgress = 0; g_searching = false; g_areaHintShown = false;
-        g_status = copSight ? 5 : (heliSight ? 6 : 4);
-    } else {
-        if(!g_searching) {
-            g_searching = true;
-            if(g_lastSeen.x == 0 && g_lastSeen.y == 0) g_lastSeen = pPos;
-            if(!g_areaHintShown) {
-                g_areaHintShown = true;
-                Sub("Saia da area onde foi visto pela ultima vez para perder a atencao mais rapido.");
-            }
-        }
-        bool farFromArea = Dist2(pPos, g_lastSeen) > (ESCAPE_AREA_DIST * ESCAPE_AREA_DIST);
-        g_status = farFromArea ? 3 : 2;
-        g_evadeProgress += farFromArea ? (dt * 2) : dt;
-
-        uint32_t evadeLimit = (uint32_t)(BASE_EVADE_MS + stars * EXTRA_EVADE_MS);
-        if(g_evadeProgress >= evadeLimit) {
-            SetWantedLevel(w, 0); ResetState();
-            g_lastShownStatus = 0; Say("Status: Inocente"); return;
-        }
-    }
-
-    if(g_status != g_lastShownStatus || now - g_lastStatusMs > 3000) {
-        g_lastShownStatus = g_status; g_lastStatusMs = now;
-        Say(StatusText(g_status, stars));
-    }
-
-    if(now - g_lastOrder < ORDER_CD_MS || !pp) return;
-    g_lastOrder = now; ++g_patrolStep;
-
-    float pursuitSpd = 28.0f + stars * 3.8f;
-    int unit = 0;
-    uint8_t *obj = *(uint8_t**)pp, *flg = *(uint8_t**)(pp + 4); int sz = *(int*)(pp + 8);
-    if(!obj || !flg || sz <= 0) return; if(sz > 140) sz = 140;
-
-    for(int i = 0; i < sz; ++i) {
-        if(flg[i] & 0x80) continue;
-        uint8_t* p = obj + (size_t)i * 0x7CC;
-        if(p == self || !IsAlive(p) || PedType(p) != 6) continue;
-        uint8_t* cv = Veh(p);
-        int role = unit++ & 3;
-        CVector dst = g_searching ? g_lastSeen : pPos;
-
-        if(cv && Drv(cv) == p && IsDriveVeh(cv)) {
-            if(spotted) {
-                if(role == 0 && pFwd)      { dst.x += pFwd[0]*16.0f; dst.y += pFwd[1]*16.0f; }
-                else if(role == 1 && pRgt) { dst.x += pRgt[0]*10.0f; dst.y += pRgt[1]*10.0f; }
-                else if(role == 2 && pRgt) { dst.x -= pRgt[0]*10.0f; dst.y -= pRgt[1]*10.0f; }
             } else {
-                float ang = (role * 1.57f) + (g_patrolStep * 0.45f);
-                float rad = (stars >= 3) ? 38.0f : 26.0f;
-                dst.x += cosf(ang) * rad; dst.y += sinf(ang) * rad;
-            }
-            void* t = TaskNew(0x90);
-            if(t) { DrivePtC(t, cv, &dst, g_searching ? 24.0f : pursuitSpd, 0, 0, spotted ? 4.0f : 8.0f, 2); GivePrimary(p, t); }
-        } else if(!cv) {
-            if(spotted) {
-                void* t = TaskNew(0x90); if(t) { KillPedC(t, self, -1, 0, 0, 0, 1); GivePrimary(p, t); }
-            } else {
-                float ang = (role * 1.57f) + (g_patrolStep * 0.35f);
-                dst.x += cosf(ang) * 14.0f; dst.y += sinf(ang) * 14.0f;
-                void* t = TaskNew(0x80); if(t) { GoToStandC(t, 4, &dst, 1.5f, 2.0f, false, false); GivePrimary(p, t); }
+                if(c1 && IsAlive(c1) && !Veh(c1)) { void* kt = TaskNew(0x90); if(kt) { KillPedC(kt, killer, -1, 0, 0, 0, 1); GivePrimary(c1, kt); } }
+                if(c2 && IsAlive(c2) && !Veh(c2)) { void* kt = TaskNew(0x90); if(kt) { KillPedC(kt, killer, -1, 0, 0, 0, 1); GivePrimary(c2, kt); } }
             }
         }
     }
@@ -310,35 +173,29 @@ extern "C" void OnModLoad()
     void* h = aml->GetLibHandle("libGTASA.so"); if(!h) return;
     SYM(IsAlive, Bool1_t, "_ZNK4CPed7IsAliveEv");
     SYM(GetPedRef, GetRef_t, "_ZN6CPools9GetPedRefEP4CPed");
-    SYM(GetPedH, GetPedH_t, "_ZN6CPools6GetPedEi");
-    SYM(GetPad, GetPad_t, "_ZN4CPad6GetPadEi");
-    SYM(GetWeapon, GetWep_t, "_ZN4CPad9GetWeaponEP4CPedb");
-    SYM(GetCarGunFired, CarGun_t, "_ZN4CPad14GetCarGunFiredEbb");
-    SYM(FindWanted, Wanted_t, "_Z16FindPlayerWantedi");
-    SYM(SetWantedLevel, SetWanted_t, "_ZN7CWanted14SetWantedLevelEi");
-    SYM(SetWantedNoDrop, SetWanted_t, "_ZN7CWanted20SetWantedLevelNoDropEi");
-    SYM(SetHelp, Help_t, "_ZN4CHud14SetHelpMessageEPKcPtbbbj");
-    SYM(AddMsgQ, AddMsgQ_t, "_ZN9CMessages15AddMessageJumpQEPKcPtjtb");
-    SYM(LineOfSightClear, Los_t, "_ZN6CWorld21GetIsLineOfSightClearERK7CVectorS2_bbbbbbb");
-    SYM(SetEntBlip, EntBlip_t, "_ZN6CRadar13SetEntityBlipE9eBlipTypeij12eBlipDisplayPc");
-    SYM(ChangeBlipCol, BlipCol_t, "_ZN6CRadar16ChangeBlipColourEij");
-    SYM(ChangeBlipScl, BlipScl_t, "_ZN6CRadar15ChangeBlipScaleEii");
-    SYM(ClearBlip, ClrBlip_t, "_ZN6CRadar9ClearBlipEi");
-    SYM(g_timeMs, uint32_t*, "_ZN6CTimer22m_snTimeInMillisecondsE");
-    SYM(g_pedPool, uint8_t**, "_ZN6CPools11ms_pPedPoolE");
-    SYM(g_vehPool, uint8_t**, "_ZN6CPools15ms_pVehiclePoolE");
-    uint32_t vtA = (uint32_t)aml->GetSym(h, "_ZTV11CAutomobile");
-    uint32_t vtB = (uint32_t)aml->GetSym(h, "_ZTV5CBike");
-    uint32_t vtH = (uint32_t)aml->GetSym(h, "_ZTV5CHeli");
-    if(!vtA || !vtB || !vtH) return; g_vtAuto = vtA + 8; g_vtBike = vtB + 8; g_vtHeli = vtH + 8;
+    SYM(GetVehRef, GetRef_t, "_ZN6CPools13GetVehicleRefEP8CVehicle");
+    SYM(GetPedH, GetEnt_t, "_ZN6CPools6GetPedEi");
+    SYM(GetVehH, GetEnt_t, "_ZN6CPools10GetVehicleEi");
+    SYM(ReqModel, ReqMdl_t, "_ZN10CStreaming12RequestModelEii");
+    SYM(LoadModels, LoadMdls_t, "_ZN10CStreaming22LoadAllRequestedModelsEb");
+    SYM(FindGroundZ, GroundZ_t, "_ZN6CWorld19FindGroundZForCoordEff");
+    SYM(CreateCar, MakeCar_t, "_ZN8CCarCtrl18CreateCarForScriptEi7CVectorh");
+    SYM(PopAddPed, AddPed_t, "_ZN11CPopulation6AddPedE8ePedTypejRK7CVectorb");
     SYM(TaskNew, TaskNew_t, "_ZN5CTasknwEj");
     SYM(DrivePtC, DrivePt_t, "_ZN24CTaskComplexDriveToPointC1EP8CVehicleRK7CVectorfiifi");
-    SYM(GoToStandC, GoToPt_t, "_ZN34CTaskComplexGoToPointAndStandStillC1EiRK7CVectorffbb");
+    SYM(LeaveCarC, LeaveCar_t, "_ZN20CTaskComplexLeaveCarC1EP8CVehicleiibb");
     SYM(KillPedC, KillPed_t, "_ZN25CTaskComplexKillPedOnFootC1EP4CPedijjji");
     SYM(SetTask, SetTask_t, "_ZN12CTaskManager7SetTaskEP5CTaskib");
-    SYM(HeliToCoors, HeliSteer_t, "_ZN8CCarCtrl29SteerAIHeliTowardsTargetCoorsEP11CAutomobile");
-    HOOKSYM(SteerHeliFlyAway, h, "_ZN8CCarCtrl31SteerAIHeliFlyingAwayFromPlayerEP11CAutomobile");
-    HOOKSYM(SteerHeliAsPolice, h, "_ZN8CCarCtrl23SteerAIHeliAsPoliceHeliEP11CAutomobile");
+    SYM(InDrvC, InDrvC_t, "_ZN30CTaskSimpleCarSetPedInAsDriverC1EP8CVehicleP28CTaskUtilityLineUpPedWithCar");
+    SYM(InDrvP, TaskProc_t, "_ZN30CTaskSimpleCarSetPedInAsDriver10ProcessPedEP4CPed");
+    SYM(InDrvD, TaskDtor_t, "_ZN30CTaskSimpleCarSetPedInAsDriverD1Ev");
+    SYM(InPasC, InPasC_t, "_ZN33CTaskSimpleCarSetPedInAsPassengerC1EP8CVehicleiP28CTaskUtilityLineUpPedWithCar");
+    SYM(InPasP, TaskProc_t, "_ZN33CTaskSimpleCarSetPedInAsPassenger10ProcessPedEP4CPed");
+    SYM(InPasD, TaskDtor_t, "_ZN33CTaskSimpleCarSetPedInAsPassengerD1Ev");
+    SYM(g_timeMs, uint32_t*, "_ZN6CTimer22m_snTimeInMillisecondsE");
+    SYM(g_pedPool, uint8_t**, "_ZN6CPools11ms_pPedPoolE");
+    SYM(g_modelPtrs, void**, "_ZN10CModelInfo16ms_modelInfoPtrsE");
+
+    HOOKSYM(ComputeDamageResponse, h, "_ZN28CPedDamageResponseCalculator21ComputeDamageResponseEP4CPedR18CPedDamageResponseb");
     HOOKSYM(PlayerPed_ProcessControl, h, "_ZN10CPlayerPed14ProcessControlEv");
-    for(int i = 0; i < MAX_BLIPS; ++i) g_blips[i] = {0, -1, 0};
 }
