@@ -21,6 +21,7 @@ typedef void    (*LoadMdls_t)(bool);
 typedef float   (*GroundZ_t)(float, float);
 typedef void*   (*MakeCar_t)(int, CVector, uint8_t);
 typedef void*   (*AddPed_t)(int, uint32_t, const CVector*, bool);
+typedef void    (*Help_t)(const char*, uint16_t*, bool, bool, bool, unsigned);
 typedef void*   (*TaskNew_t)(unsigned);
 typedef void*   (*DrivePt_t)(void*, void*, const CVector*, float, int, int, float, int);
 typedef void*   (*LeaveCar_t)(void*, void*, int, int, bool, bool);
@@ -33,12 +34,12 @@ typedef void*   (*TaskDtor_t)(void*);
 
 static Bool1_t IsAlive; static GetRef_t GetPedRef, GetVehRef; static GetEnt_t GetPedH, GetVehH;
 static ReqMdl_t ReqModel; static LoadMdls_t LoadModels; static GroundZ_t FindGroundZ;
-static MakeCar_t CreateCar; static AddPed_t PopAddPed;
+static MakeCar_t CreateCar; static AddPed_t PopAddPed; static Help_t SetHelp;
 static TaskNew_t TaskNew; static DrivePt_t DrivePtC; static LeaveCar_t LeaveCarC; static KillPed_t KillPedC;
 static SetTask_t SetTask;
 static InDrvC_t InDrvC; static TaskProc_t InDrvP; static TaskDtor_t InDrvD;
 static InPasC_t InPasC; static TaskProc_t InPasP; static TaskDtor_t InPasD;
-static uint32_t* g_timeMs = nullptr; static uint8_t** g_pedPool = nullptr; static void** g_modelPtrs = nullptr;
+static uint32_t* g_timeMs = nullptr; static uint8_t** g_pedPool = nullptr;
 
 static void* g_lastPlayer = nullptr;
 static uint32_t g_lastScan = 0;
@@ -47,6 +48,12 @@ struct SquadUnit { int vehRef, cop1Ref, cop2Ref; bool dismounted; };
 struct Event { int killerRef; uint32_t orderMs, endMs; SquadUnit units[3]; };
 static Event g_ev[MAX_EVENTS];
 
+static void Say(const char* txt) {
+    if(!SetHelp || !txt) return;
+    uint16_t w[96]; int i = 0;
+    for(; txt[i] && i < 95; ++i) w[i] = (uint16_t)(uint8_t)txt[i];
+    w[i] = 0; SetHelp("CKRESP", w, true, false, false, 3000);
+}
 static void GetPos(void* e, CVector* o) {
     uint8_t* m = *(uint8_t**)((uint8_t*)e + 0x14);
     const float* p = m ? (const float*)(m + 0x30) : (const float*)((uint8_t*)e + 4);
@@ -68,13 +75,13 @@ static bool IsPoolPed(void* ptr) {
 }
 
 static void SpawnPoliceResponse(Event& ev, void* killer, uint32_t now) {
-    if(!g_modelPtrs[596]) ReqModel(596, 2);
-    if(!g_modelPtrs[280]) ReqModel(280, 2);
-    if(!g_modelPtrs[596] || !g_modelPtrs[280]) LoadModels(false);
-    if(!g_modelPtrs[596] || !g_modelPtrs[280]) return;
+    ReqModel(596, 2);
+    ReqModel(280, 2);
+    LoadModels(false);
 
     CVector kPos; GetPos(killer, &kPos);
     static const float angs[3] = { 0.0f, 2.094f, 4.188f };
+    int spawned = 0;
 
     for(int i = 0; i < 3; ++i) {
         float x = kPos.x + cosf(angs[i]) * SPAWN_DIST;
@@ -94,7 +101,9 @@ static void SpawnPoliceResponse(Event& ev, void* killer, uint32_t now) {
             void* dt = TaskNew(0x90);
             if(dt) { DrivePtC(dt, car, &kPos, 32.0f, 0, 0, 10.0f, 2); GivePrimary(c1, dt); }
         }
+        ++spawned;
     }
+    if(spawned > 0) Say("Policial morto! 3 viaturas enviadas contra o assassino!");
     ev.orderMs = now;
 }
 
@@ -181,6 +190,7 @@ extern "C" void OnModLoad()
     SYM(FindGroundZ, GroundZ_t, "_ZN6CWorld19FindGroundZForCoordEff");
     SYM(CreateCar, MakeCar_t, "_ZN8CCarCtrl18CreateCarForScriptEi7CVectorh");
     SYM(PopAddPed, AddPed_t, "_ZN11CPopulation6AddPedE8ePedTypejRK7CVectorb");
+    SYM(SetHelp, Help_t, "_ZN4CHud14SetHelpMessageEPKcPtbbbj");
     SYM(TaskNew, TaskNew_t, "_ZN5CTasknwEj");
     SYM(DrivePtC, DrivePt_t, "_ZN24CTaskComplexDriveToPointC1EP8CVehicleRK7CVectorfiifi");
     SYM(LeaveCarC, LeaveCar_t, "_ZN20CTaskComplexLeaveCarC1EP8CVehicleiibb");
@@ -194,7 +204,6 @@ extern "C" void OnModLoad()
     SYM(InPasD, TaskDtor_t, "_ZN33CTaskSimpleCarSetPedInAsPassengerD1Ev");
     SYM(g_timeMs, uint32_t*, "_ZN6CTimer22m_snTimeInMillisecondsE");
     SYM(g_pedPool, uint8_t**, "_ZN6CPools11ms_pPedPoolE");
-    SYM(g_modelPtrs, void**, "_ZN10CModelInfo16ms_modelInfoPtrsE");
 
     HOOKSYM(ComputeDamageResponse, h, "_ZN28CPedDamageResponseCalculator21ComputeDamageResponseEP4CPedR18CPedDamageResponseb");
     HOOKSYM(PlayerPed_ProcessControl, h, "_ZN10CPlayerPed14ProcessControlEv");
