@@ -39,7 +39,7 @@ static Wanted_t FindWanted; static SetWanted_t SetWantedLevel, SetWantedNoDrop;
 static Help_t SetHelp; static Los_t LineOfSightClear;
 static TaskNew_t TaskNew; static DrivePt_t DrivePtC; static GoToPt_t GoToStandC;
 static KillPed_t KillPedC; static SetTask_t SetTask; static HeliSteer_t HeliToCoors = nullptr;
-static uint32_t *g_timeMs = nullptr, g_vtAuto = 0, g_vtHeli = 0;
+static uint32_t *g_timeMs = nullptr, g_vtAuto = 0, g_vtBike = 0, g_vtHeli = 0;
 static uint8_t **g_pedPool = nullptr, **g_vehPool = nullptr;
 
 static void* g_lastPlayer = nullptr;
@@ -63,6 +63,7 @@ static inline void* Drv(uint8_t* v) { return *(void**)(v + 0x464); }
 static inline uint8_t* Veh(void* p) { return *(uint8_t**)((uint8_t*)p + 0x590); }
 static inline uint8_t* Intel(void* p) { return *(uint8_t**)((uint8_t*)p + 0x440); }
 static inline int PedType(void* p) { return *(int*)((uint8_t*)p + 0x59C); }
+static inline bool IsDriveVeh(uint8_t* v) { uint32_t vt = *(uint32_t*)v; return vt == g_vtAuto || vt == g_vtBike; }
 static inline float Dist2(const CVector& a, const CVector& b) {
     float dx = a.x-b.x, dy = a.y-b.y, dz = a.z-b.z; return dx*dx + dy*dy + dz*dz;
 }
@@ -70,10 +71,19 @@ static bool GivePrimary(void* p, void* t) {
     uint8_t* in = Intel(p); if(!in || !t) return false;
     SetTask(in + 4, t, 3, false); return true;
 }
-static bool HasSight(const CVector& from, const CVector& to, float maxD, float zOff) {
-    if(maxD <= 0.0f || Dist2(from, to) > maxD*maxD) return false;
-    CVector a = {from.x, from.y, from.z + zOff}, b = {to.x, to.y, to.z + 0.8f};
-    return LineOfSightClear(&a, &b, true, false, false, true, false, false, false) != 0;
+static bool HasSight(void* ent, const CVector& from, const CVector& to, float maxD, float zOff, bool checkCone) {
+    float d2 = Dist2(from, to);
+    if(maxD <= 0.0f || d2 > maxD*maxD) return false;
+    if(checkCone && d2 > 144.0f) {
+        uint8_t* m = *(uint8_t**)((uint8_t*)ent + 0x14);
+        if(m) {
+            const float* fwd = (const float*)(m + 0x10);
+            float dx = to.x - from.x, dy = to.y - from.y;
+            if((dx*fwd[0] + dy*fwd[1]) <= 0.2f * sqrtf(dx*dx + dy*dy)) return false;
+        }
+    }
+    CVector a = {from.x, from.y, from.z + zOff}, b = {to.x, to.y, to.z + 0.55f};
+    return LineOfSightClear(&a, &b, true, false, false, true, true, false, false) != 0;
 }
 static void OrbitSearchHeli(void* heli) {
     float ang = (float)(*g_timeMs) * 0.00075f;
@@ -149,9 +159,11 @@ DECL_HOOKv(PlayerPed_ProcessControl, void* self)
                 if(flg[i] & 0x80) continue;
                 uint8_t* p = obj + (size_t)i * 0x7CC;
                 if(p == self || !IsAlive(p) || PedType(p) != PED_TYPE_COP) continue;
-                CVector cPos; GetPos(p, &cPos);
+                uint8_t* cv = Veh(p);
+                void* sightEnt = cv ? (void*)cv : p;
+                CVector cPos; GetPos(sightEnt, &cPos);
                 if(firing && Dist2(cPos, pPos) <= GUNSHOT_DIST * GUNSHOT_DIST) copNearShot = true;
-                if(HasSight(cPos, pPos, copRange, 0.9f)) { spotted = true; break; }
+                if(HasSight(sightEnt, cPos, pPos, copRange, 0.55f, true)) { spotted = true; break; }
             }
         }
     }
@@ -164,7 +176,7 @@ DECL_HOOKv(PlayerPed_ProcessControl, void* self)
                 uint8_t* v = vObj + (size_t)i * 0xA2C;
                 if(*(uint32_t*)v != g_vtHeli) continue;
                 CVector hPos; GetPos(v, &hPos);
-                if(HasSight(hPos, pPos, heliRange, -2.5f)) { spotted = true; break; }
+                if(HasSight(v, hPos, pPos, heliRange, -2.5f, false)) { spotted = true; break; }
             }
         }
     }
@@ -213,7 +225,7 @@ DECL_HOOKv(PlayerPed_ProcessControl, void* self)
         int role = unit++ & 3;
         CVector dst = g_searching ? g_lastSeen : pPos;
 
-        if(cv && Drv(cv) == p && *(uint32_t*)cv == g_vtAuto) {
+        if(cv && Drv(cv) == p && IsDriveVeh(cv)) {
             if(spotted) {
                 if(role == 0 && pFwd)      { dst.x += pFwd[0]*lead; dst.y += pFwd[1]*lead; }
                 else if(role == 1 && pRgt) { dst.x += pRgt[0]*10.0f; dst.y += pRgt[1]*10.0f; }
@@ -256,8 +268,9 @@ extern "C" void OnModLoad()
     SYM(g_pedPool, uint8_t**, "_ZN6CPools11ms_pPedPoolE");
     SYM(g_vehPool, uint8_t**, "_ZN6CPools15ms_pVehiclePoolE");
     uint32_t vtA = (uint32_t)aml->GetSym(h, "_ZTV11CAutomobile");
+    uint32_t vtB = (uint32_t)aml->GetSym(h, "_ZTV5CBike");
     uint32_t vtH = (uint32_t)aml->GetSym(h, "_ZTV5CHeli");
-    if(!vtA || !vtH) return; g_vtAuto = vtA + 8; g_vtHeli = vtH + 8;
+    if(!vtA || !vtB || !vtH) return; g_vtAuto = vtA + 8; g_vtBike = vtB + 8; g_vtHeli = vtH + 8;
     SYM(TaskNew, TaskNew_t, "_ZN5CTasknwEj");
     SYM(DrivePtC, DrivePt_t, "_ZN24CTaskComplexDriveToPointC1EP8CVehicleRK7CVectorfiifi");
     SYM(GoToStandC, GoToPt_t, "_ZN34CTaskComplexGoToPointAndStandStillC1EiRK7CVectorffbb");
@@ -267,4 +280,4 @@ extern "C" void OnModLoad()
     HOOKSYM(SteerHeliFlyAway, h, "_ZN8CCarCtrl31SteerAIHeliFlyingAwayFromPlayerEP11CAutomobile");
     HOOKSYM(SteerHeliAsPolice, h, "_ZN8CCarCtrl23SteerAIHeliAsPoliceHeliEP11CAutomobile");
     HOOKSYM(PlayerPed_ProcessControl, h, "_ZN10CPlayerPed14ProcessControlEv");
-    }
+}
