@@ -18,13 +18,13 @@ MYMODCFG(local.dynamicpursuit, DynamicPursuit, 1.0, user)
 #define PED_TYPE_COP     6
 
 struct CVector { float x, y, z; };
-struct CRGBA { uint8_t r, g, b, a; };
 typedef uint8_t (*Bool1_t)(void*);
 typedef void*   (*GetPad_t)(int);
 typedef uint8_t (*GetWep_t)(void*, void*, bool);
 typedef uint8_t (*CarGun_t)(void*, bool, bool);
 typedef void*   (*Wanted_t)(int);
 typedef void    (*SetWanted_t)(void*, int);
+typedef void    (*Help_t)(const char*, uint16_t*, bool, bool, bool, unsigned);
 typedef uint8_t (*Los_t)(const CVector*, const CVector*, bool, bool, bool, bool, bool, bool, bool);
 typedef void*   (*TaskNew_t)(unsigned);
 typedef void*   (*DrivePt_t)(void*, void*, const CVector*, float, int, int, float, int);
@@ -32,32 +32,28 @@ typedef void*   (*GoToPt_t)(void*, int, const CVector*, float, float, bool, bool
 typedef void*   (*KillPed_t)(void*, void*, int, uint32_t, uint32_t, uint32_t, int);
 typedef void    (*SetTask_t)(void*, void*, int, bool);
 typedef void    (*HeliSteer_t)(void*);
-typedef void    (*FontU8_t)(uint8_t);
-typedef void    (*FontU8x2_t)(uint8_t, uint8_t);
-typedef void    (*FontI8_t)(int8_t);
-typedef void    (*FontF_t)(float);
-typedef void    (*FontRGBA_t)(CRGBA);
-typedef void    (*FontPrint_t)(float, float, uint16_t*);
 
 static Bool1_t IsAlive; static GetPad_t GetPad;
 static GetWep_t GetWeapon; static CarGun_t GetCarGunFired;
 static Wanted_t FindWanted; static SetWanted_t SetWantedLevel, SetWantedNoDrop;
-static Los_t LineOfSightClear; static TaskNew_t TaskNew;
-static DrivePt_t DrivePtC; static GoToPt_t GoToStandC; static KillPed_t KillPedC;
-static SetTask_t SetTask; static HeliSteer_t HeliToCoors = nullptr;
-static FontU8_t FontStyle, FontProp, FontOrient; static FontU8x2_t FontBg;
-static FontI8_t FontEdge; static FontF_t FontScale, FontCentreSz;
-static FontRGBA_t FontColor, FontDropColor; static FontPrint_t FontPrint;
+static Help_t SetHelp; static Los_t LineOfSightClear;
+static TaskNew_t TaskNew; static DrivePt_t DrivePtC; static GoToPt_t GoToStandC;
+static KillPed_t KillPedC; static SetTask_t SetTask; static HeliSteer_t HeliToCoors = nullptr;
 static uint32_t *g_timeMs = nullptr, g_vtAuto = 0, g_vtHeli = 0;
-static uint8_t **g_pedPool = nullptr, **g_vehPool = nullptr, *g_rsGlobal = nullptr;
+static uint8_t **g_pedPool = nullptr, **g_vehPool = nullptr;
 
 static void* g_lastPlayer = nullptr;
 static uint8_t* g_knownVeh = nullptr;
-static uint32_t g_lastScan = 0, g_evadeStart = 0, g_lastOrder = 0;
-static bool g_searching = false, g_spotted = false, g_disguised = false, g_hadSight = false;
+static uint32_t g_lastScan = 0, g_evadeStart = 0, g_lastOrder = 0, g_lastMsg = 0;
+static bool g_searching = false, g_disguised = false, g_hadSight = false;
 static int g_lastStars = 0, g_patrolStep = 0;
 static CVector g_lastSeen = {0, 0, 0};
 
+static void Say(const char* txt) {
+    uint16_t w[96]; int i = 0;
+    for(; txt[i] && i < 95; ++i) w[i] = (uint16_t)(uint8_t)txt[i];
+    w[i] = 0; SetHelp("DYNPUR", w, true, false, false, 3000);
+}
 static void GetPos(void* e, CVector* o) {
     uint8_t* m = *(uint8_t**)((uint8_t*)e + 0x14);
     const float* p = m ? (const float*)(m + 0x30) : (const float*)((uint8_t*)e + 4);
@@ -98,44 +94,8 @@ DECL_HOOKv(SteerHeliAsPolice, void* heli) {
 }
 
 static void ClearPursuitState() {
-    g_evadeStart = 0; g_searching = false; g_spotted = false;
-    g_disguised = false; g_hadSight = false; g_knownVeh = nullptr; g_lastStars = 0;
-}
-
-DECL_HOOKv(CHud_Draw)
-{
-    CHud_Draw();
-    if(!g_lastPlayer || !g_rsGlobal) return;
-
-    int w = *(int*)(g_rsGlobal + 4), h = *(int*)(g_rsGlobal + 8);
-    if(w <= 0 || h <= 0) { w = 1280; h = 720; }
-
-    const char* msg = "na lei";
-    CRGBA col = {185, 185, 185, 220};
-    if(g_lastStars > 0) {
-        if(g_spotted) {
-            msg = "procurado! Voce esta a vista";
-            col = {235, 50, 50, 245};
-        } else {
-            msg = "procurado! Policia te procurando pela area";
-            col = {255, 215, 0, 240};
-        }
-    }
-
-    uint16_t wide[64]; int i = 0;
-    for(; msg[i] && i < 63; ++i) wide[i] = (uint16_t)(uint8_t)msg[i];
-    wide[i] = 0;
-
-    FontBg(0, 0);
-    FontStyle(1);
-    FontProp(1);
-    FontOrient(0);
-    FontCentreSz((float)w);
-    FontScale(((float)h / 1080.0f) * 0.58f);
-    FontEdge(1);
-    FontDropColor({0, 0, 0, 200});
-    FontColor(col);
-    FontPrint((float)w * 0.5f, (float)h * 0.022f, wide);
+    g_evadeStart = 0; g_searching = false; g_disguised = false;
+    g_hadSight = false; g_knownVeh = nullptr; g_lastStars = 0;
 }
 
 DECL_HOOKv(PlayerPed_ProcessControl, void* self)
@@ -166,8 +126,12 @@ DECL_HOOKv(PlayerPed_ProcessControl, void* self)
     const float* pVel = (const float*)((uint8_t*)refEnt + 0x44);
     float spd = sqrtf(pVel[0]*pVel[0] + pVel[1]*pVel[1]);
 
-    if(g_hadSight && pVeh && pVeh != g_knownVeh) g_disguised = true;
-    else if(!pVeh || pVeh == g_knownVeh) g_disguised = false;
+    if(g_hadSight && pVeh && pVeh != g_knownVeh) {
+        if(!g_disguised) {
+            g_disguised = true;
+            if(now - g_lastMsg > 2500) { Say("Veiculo desconhecido! Policia nao te reconhece."); g_lastMsg = now; }
+        }
+    } else if(!pVeh || pVeh == g_knownVeh) g_disguised = false;
 
     void* pad = GetPad(0);
     bool firing = pad && (GetWeapon(pad, self, false) || GetCarGunFired(pad, false, false));
@@ -206,21 +170,27 @@ DECL_HOOKv(PlayerPed_ProcessControl, void* self)
     }
     if(g_disguised && firing && copNearShot) {
         g_disguised = false; g_knownVeh = pVeh; spotted = true;
+        if(now - g_lastMsg > 2500) { Say("Tiros! Policia identificou seu veiculo!"); g_lastMsg = now; }
     }
 
-    g_spotted = spotted;
     if(spotted) {
         g_hadSight = true; g_knownVeh = pVeh; g_disguised = false;
-        g_lastSeen = pPos; g_evadeStart = 0; g_searching = false;
+        g_lastSeen = pPos; g_evadeStart = 0;
+        if(g_searching) {
+            g_searching = false;
+            if(now - g_lastMsg > 3000) { Say("Policia avistou voce!"); g_lastMsg = now; }
+        }
     } else {
         if(!g_evadeStart) {
             g_evadeStart = now;
             if(g_lastSeen.x == 0 && g_lastSeen.y == 0) g_lastSeen = pPos;
             g_searching = true;
+            if(!g_disguised && now - g_lastMsg > 3000) { Say("Fora de vista! Policia procurando na area..."); g_lastMsg = now; }
         }
         uint32_t evadeLimit = (uint32_t)(BASE_EVADE_MS + stars * EXTRA_EVADE_MS);
         if(now - g_evadeStart >= evadeLimit) {
-            SetWantedLevel(w, 0); ClearPursuitState(); return;
+            SetWantedLevel(w, 0); ClearPursuitState();
+            Say("Voce despistou a policia!"); return;
         }
     }
 
@@ -280,11 +250,11 @@ extern "C" void OnModLoad()
     SYM(FindWanted, Wanted_t, "_Z16FindPlayerWantedi");
     SYM(SetWantedLevel, SetWanted_t, "_ZN7CWanted14SetWantedLevelEi");
     SYM(SetWantedNoDrop, SetWanted_t, "_ZN7CWanted20SetWantedLevelNoDropEi");
+    SYM(SetHelp, Help_t, "_ZN4CHud14SetHelpMessageEPKcPtbbbj");
     SYM(LineOfSightClear, Los_t, "_ZN6CWorld21GetIsLineOfSightClearERK7CVectorS2_bbbbbbb");
     SYM(g_timeMs, uint32_t*, "_ZN6CTimer22m_snTimeInMillisecondsE");
     SYM(g_pedPool, uint8_t**, "_ZN6CPools11ms_pPedPoolE");
     SYM(g_vehPool, uint8_t**, "_ZN6CPools15ms_pVehiclePoolE");
-    SYM(g_rsGlobal, uint8_t*, "RsGlobal");
     uint32_t vtA = (uint32_t)aml->GetSym(h, "_ZTV11CAutomobile");
     uint32_t vtH = (uint32_t)aml->GetSym(h, "_ZTV5CHeli");
     if(!vtA || !vtH) return; g_vtAuto = vtA + 8; g_vtHeli = vtH + 8;
@@ -294,18 +264,7 @@ extern "C" void OnModLoad()
     SYM(KillPedC, KillPed_t, "_ZN25CTaskComplexKillPedOnFootC1EP4CPedijjji");
     SYM(SetTask, SetTask_t, "_ZN12CTaskManager7SetTaskEP5CTaskib");
     SYM(HeliToCoors, HeliSteer_t, "_ZN8CCarCtrl29SteerAIHeliTowardsTargetCoorsEP11CAutomobile");
-    SYM(FontBg, FontU8x2_t, "_ZN5CFont13SetBackgroundEhh");
-    SYM(FontStyle, FontU8_t, "_ZN5CFont12SetFontStyleEh");
-    SYM(FontProp, FontU8_t, "_ZN5CFont15SetProportionalEh");
-    SYM(FontOrient, FontU8_t, "_ZN5CFont14SetOrientationEh");
-    SYM(FontCentreSz, FontF_t, "_ZN5CFont13SetCentreSizeEf");
-    SYM(FontScale, FontF_t, "_ZN5CFont8SetScaleEf");
-    SYM(FontEdge, FontI8_t, "_ZN5CFont7SetEdgeEa");
-    SYM(FontDropColor, FontRGBA_t, "_ZN5CFont12SetDropColorE5CRGBA");
-    SYM(FontColor, FontRGBA_t, "_ZN5CFont8SetColorE5CRGBA");
-    SYM(FontPrint, FontPrint_t, "_ZN5CFont11PrintStringEffPt");
     HOOKSYM(SteerHeliFlyAway, h, "_ZN8CCarCtrl31SteerAIHeliFlyingAwayFromPlayerEP11CAutomobile");
     HOOKSYM(SteerHeliAsPolice, h, "_ZN8CCarCtrl23SteerAIHeliAsPoliceHeliEP11CAutomobile");
-    HOOKSYM(CHud_Draw, h, "_ZN4CHud4DrawEv");
     HOOKSYM(PlayerPed_ProcessControl, h, "_ZN10CPlayerPed14ProcessControlEv");
-}
+    }
