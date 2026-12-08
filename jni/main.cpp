@@ -3,7 +3,7 @@
 #include <stdint.h>
 #include <math.h>
 
-MYMOD(net.johnjuan.dynamicpursuit, DynamicPursuit, 1.2, JohnJuan)
+MYMOD(net.johnjuan.dynamicpursuit, DynamicPursuit, 1.3, JohnJuan)
 
 struct CVector { float x, y, z; };
 struct CPool { uint8_t* objects; uint8_t* flags; int size; int firstFree; };
@@ -45,16 +45,17 @@ static inline float Dist2(const CVector& a, const CVector& b) {
     float dx = a.x - b.x, dy = a.y - b.y, dz = a.z - b.z;
     return dx*dx + dy*dy + dz*dz;
 }
+static inline bool IsHeliModel(uint16_t m) { return m == 497 || m == 488; }
 
 static bool IsPoliceVeh(void* v) {
     uint16_t m = ModelId(v);
-    if(m == 497 || m == 523 || m == 596 || m == 597 || m == 598 || m == 599 || m == 601 || m == 427 || m == 490) return true;
+    if(m == 488 || m == 497 || m == 523 || m == 596 || m == 597 || m == 598 || m == 599 || m == 601 || m == 427 || m == 490) return true;
     void* d = Drv(v);
     return d && PedType(d) == 6;
 }
 
 static void OverrideHeliTarget(void* heli) {
-    if(!heli || g_state != PS_EVADING || ModelId(heli) == 488) return;
+    if(!heli || g_state != PS_EVADING) return;
     g_searchAngle += 0.015f;
     CVector* dst = (CVector*)((uint8_t*)heli + 0x3F0);
     dst->x = g_lastSeen.x + cosf(g_searchAngle) * 55.0f;
@@ -81,7 +82,7 @@ static void RedirectPursuitVeh(void* v, int idx) {
 
 DECL_HOOKv(AutoCtrlHook, void* v) {
     AutoCtrlHook(v);
-    if(g_state == PS_EVADING && v && IsPoliceVeh(v) && ModelId(v) != 497) RedirectPursuitVeh(v, (int)(uintptr_t)v);
+    if(g_state == PS_EVADING && v && IsPoliceVeh(v) && !IsHeliModel(ModelId(v))) RedirectPursuitVeh(v, (int)(uintptr_t)v);
 }
 
 DECL_HOOKv(BikeCtrlHook, void* v) {
@@ -137,7 +138,7 @@ DECL_HOOKv(PlayerControlHook, void* player) {
             if(ped == player || PedType(ped) != 6 || !IsAlive(ped)) continue;
             void* pv = Veh(ped);
             CVector src = pv ? Pos(pv) : Pos(ped);
-            src.z += (pv && ModelId(pv) == 497) ? -2.5f : 0.55f;
+            src.z += (pv && IsHeliModel(ModelId(pv))) ? -2.5f : 0.55f;
             if(Dist2(src, eyeTarget) < 6400.0f && LineOfSightClear(src, eyeTarget, true, false, false, true, true, false, false)) {
                 hasLOS = true;
             }
@@ -149,9 +150,9 @@ DECL_HOOKv(PlayerControlHook, void* player) {
         for(int i = 0; i < vp->size && !hasLOS; ++i) {
             if(vp->flags[i] & 0x80) continue;
             void* v = vp->objects + i * 0xA2C;
-            if(!IsPoliceVeh(v) || ModelId(v) == 488) continue;
+            if(!IsPoliceVeh(v)) continue;
             CVector src = Pos(v);
-            src.z += (ModelId(v) == 497) ? -2.5f : 0.55f;
+            src.z += IsHeliModel(ModelId(v)) ? -2.5f : 0.55f;
             if(Dist2(src, eyeTarget) < 8100.0f && LineOfSightClear(src, eyeTarget, true, false, false, true, true, false, false)) {
                 hasLOS = true;
             }
