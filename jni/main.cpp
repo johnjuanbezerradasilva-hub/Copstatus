@@ -1,7 +1,7 @@
 #include <mod/amlmod.h>
 #include <stdint.h>
 
-MYMOD(local.policeinv, PoliceInvestigation, 1.1, user)
+MYMOD(local.policeinv, PoliceInvestigation, 1.2, user)
 
 static void* g_lib = nullptr;
 #define SYM(var, name) *(uintptr_t*)(&var) = aml->GetSym(g_lib, name)
@@ -71,7 +71,7 @@ static uint8_t** g_vehPool  = nullptr;
 
 enum InvState { INV_NONE = 0, INV_DRIVING, INV_EXITING, INV_SCENE, INV_WITNESS, INV_VEHICLE };
 
-struct Unit { void* veh; void* drv; void* pass; bool exited; };
+struct Unit { void* veh; void* drv; void* pass; };
 
 struct Investigation
 {
@@ -88,6 +88,7 @@ struct Investigation
 static Investigation g_inv = {};
 static bool g_pendingSpawn = false;
 static Vec3 g_pendingPos = {};
+static uint32_t g_lastGunshotMs = 0;
 static uint32_t g_lastTickMs = 0;
 static uint32_t g_lastNotifyMs = 0;
 
@@ -202,8 +203,7 @@ static Unit SpawnPoliceUnit(const Vec3& scenePos, int nthNode, float offX, float
     u.veh = CarCtrlCreateCar(596, spawnPos, 1);
     if(!u.veh) return u;
 
-    // Liga a sirene (m_nFlags.bSirenOrAlarm em 0x431 bit 7)
-    *(uint8_t*)((uint8_t*)u.veh + 0x431) |= 0x80;
+    *(uint8_t*)((uint8_t*)u.veh + 0x431) |= 0x80; // sirene ligada
 
     u.drv  = SpawnArmedCop(22, 150); // Pistola 9mm
     u.pass = SpawnArmedCop(25, 40);  // Shotgun
@@ -245,7 +245,6 @@ static void LaunchDispatch(const Vec3& pos)
 
     if(!g_inv.units[0].veh && !g_inv.units[1].veh) { g_inv.active = false; return; }
 
-    // Procura testemunha e veiculo proximo da cena
     if(g_pedPool && *g_pedPool)
     {
         uint8_t* pool = *g_pedPool;
@@ -302,15 +301,22 @@ DECL_HOOKv(ComputeDamageResponse, void* self, void* victim, void* dmgResp, bool 
 {
     ComputeDamageResponse(self, victim, dmgResp, bUnk);
 
-    if(!victim || g_inv.active || g_pendingSpawn) return;
+    if(!g_timeMs || !self) return;
+    int weap = *(int*)((uint8_t*)self + 0x08);
+    if(weap >= 22 && weap <= 38) g_lastGunshotMs = *g_timeMs;
+}
+
+DECL_HOOKv(EventDamage_ComputeDeathAnim, void* self, void* victim, bool bUnk)
+{
+    EventDamage_ComputeDeathAnim(self, victim, bUnk);
+
+    if(!victim || !g_timeMs || g_inv.active || g_pendingSpawn) return;
     if(ScriptsOnMission && ScriptsOnMission()) return;
 
     int pt = *(int*)((uint8_t*)victim + 0x59C);
-    if(pt == 0) return;
+    if(pt == 0 || pt == 6) return;
 
-    // Dispara quando um NPC morre em tiroteio
-    int weap = *(int*)((uint8_t*)self + 0x08);
-    if(PedIsAlive(victim) || weap < 22) return;
+    if((*g_timeMs - g_lastGunshotMs) > 1500) return;
 
     GetPos(victim, &g_pendingPos);
     g_pendingSpawn = true;
@@ -461,6 +467,7 @@ extern "C" void OnModLoad()
     SYM(g_pedPool, "_ZN6CPools11ms_pPedPoolE");
     SYM(g_vehPool, "_ZN6CPools15ms_pVehiclePoolE");
 
-    HOOK(ComputeDamageResponse,    aml->GetSym(g_lib, "_ZN28CPedDamageResponseCalculator21ComputeDamageResponseEP4CPedR18CPedDamageResponseb"));
-    HOOK(PlayerPed_ProcessControl, aml->GetSym(g_lib, "_ZN10CPlayerPed14ProcessControlEv"));
+    HOOK(ComputeDamageResponse,       aml->GetSym(g_lib, "_ZN28CPedDamageResponseCalculator21ComputeDamageResponseEP4CPedR18CPedDamageResponseb"));
+    HOOK(EventDamage_ComputeDeathAnim, aml->GetSym(g_lib, "_ZN12CEventDamage16ComputeDeathAnimEP4CPedb"));
+    HOOK(PlayerPed_ProcessControl,    aml->GetSym(g_lib, "_ZN10CPlayerPed14ProcessControlEv"));
 }
