@@ -1,26 +1,19 @@
-name: Build PoliceInvestigation
-
-on:
-  push:
-  workflow_dispatch:
-
+name: Build
+on: [workflow_dispatch, push]
 jobs:
   build:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-
-      - name: Clone AndroidModLoader
+      - name: Pegar headers do AML
         run: |
-          git clone --depth 1 https://github.com/RusJJ/AndroidModLoader.git /tmp/aml
-          cp -r /tmp/aml/mod jni/mod
-
-      - name: Build with NDK
-        run: $ANDROID_NDK_LATEST_HOME/ndk-build -j$(nproc)
-
-      - name: Upload .so
-        uses: actions/upload-artifact@v4
+          git clone --depth 1 https://github.com/RusJJ/AndroidModLoader aml_src
+          H=$(find aml_src -name amlmod.h | head -n 1)
+          test -n "$H"
+          cp -r "$(dirname "$H")" jni/mod
+      - name: Compilar
+        run: $ANDROID_NDK_LATEST_HOME/ndk-build NDK_PROJECT_PATH=. APP_BUILD_SCRIPT=jni/Android.mk NDK_APPLICATION_MK=jni/Application.mk
+      - uses: actions/upload-artifact@v4
         with:
-          name: PoliceInvestigation-armeabi-v7a
+          name: AdvancedPolice
           path: libs/armeabi-v7a/*.so
-          
