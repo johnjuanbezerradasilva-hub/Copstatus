@@ -9,22 +9,19 @@
 MYMODCFG(local.advancedpolice, AdvancedPolice, 1.0, user)
 
 // ===================== AJUSTES (edite aqui) =====================
-// ETAPA 1 = memoria policial + estados (perseguicao / busca) + mensagens "POLICE: ..." (nao mexe na policia)
-// ETAPA 2 = + persistencia: a policia nao esquece CJ na hora e o procurado cai aos poucos durante a busca
-// ETAPA 3 = + policiais a pe investigam o ultimo local conhecido (projetado pela direcao em que CJ ia)
-// ETAPA 4 = + viaturas tambem vao ate la
+// ETAPA 4 = memoria policial + persistencia + policiais a pe e viaturas investigam o ultimo local
 #define STAGE              4
-#define SCAN_MS            500
-#define SEE_RANGE          60.0f
-#define SIGHT_ARC          2.0f
-#define LOST_MS            4000
-#define GRACE_MS           2500
+#define SCAN_MS            350
+#define SEE_RANGE          38.0f   // Reduzido de 60m para 38m (mais facil despistar virando a esquina)
+#define SIGHT_ARC          1.35f   // Cone de visao frontal (~77 graus) em vez de visao quase lateral
+#define LOST_MS            1800    // 1.8s fora de visao ja inicia a busca (antes era 4.0s)
+#define GRACE_MS           2000
 #define MSG_GAP_MS         1500
-#define FAR_DIST           120.0f
+#define FAR_DIST           95.0f
 #define MAX_PROJECT        40.0f
 #define INVESTIGATE_RADIUS 90.0f
 #define ORDER_GAP_MS       6000
-static const uint32_t kSearchSec[7]    = { 0, 20, 30, 45, 60, 80, 100 };
+static const uint32_t kSearchSec[7]     = { 0, 15, 25, 35, 50, 65, 80 };
 static const int      kInvestigators[7] = { 0, 1, 2, 3, 4, 5, 6 };
 // ================================================================
 
@@ -39,6 +36,7 @@ typedef void    (*FindPlayerCoors_t)(float* out, int id);
 typedef void*   (*FindPlayerPed_t)(int);
 typedef void*   (*FindPlayerWanted_t)(int);
 typedef uint8_t (*CanSee_t)(void* ped, void* entity, float arc);
+typedef uint8_t (*LineOfSight_t)(const float* origin, const float* target, bool buildings, bool vehicles, bool peds, bool objects, bool dummies, bool doSeeThroughCheck, bool doCameraIgnoreCheck);
 typedef void    (*SetWanted_t)(void* wanted, int level);
 typedef uint8_t (*IsAlive_t)(void* ped);
 typedef int     (*GetPedRef_t)(void*);
@@ -52,6 +50,7 @@ static FindPlayerCoors_t  FindPlayerCoors;
 static FindPlayerPed_t    FindPlayerPed;
 static FindPlayerWanted_t FindPlayerWanted;
 static CanSee_t           CanSeeEntity;
+static LineOfSight_t      GetIsLineOfSightClear;
 static SetWanted_t        SetWantedLevel;
 static IsAlive_t          IsAlive;
 static GetPedRef_t        GetPedRef;
@@ -97,6 +96,21 @@ static void GetPos(void* ent, float* out)
     uint8_t* m = *(uint8_t**)(e + 0x14);
     const float* p = m ? (const float*)(m + 0x30) : (const float*)(e + 4);
     out[0] = p[0]; out[1] = p[1]; out[2] = p[2];
+}
+
+static bool HasRealLineOfSight(void* cop, void* player, const float* copPos, const float* playerPos)
+{
+    if(!CanSeeEntity(cop, player, SIGHT_ARC)) return false;
+
+    if(GetIsLineOfSightClear)
+    {
+        float eyeCop[3] = { copPos[0], copPos[1], copPos[2] + 0.65f };
+        float eyePly[3] = { playerPos[0], playerPos[1], playerPos[2] + 0.55f };
+        // Bloqueia visao por predios, veiculos e objetos solidos
+        if(!GetIsLineOfSightClear(eyeCop, eyePly, true, true, false, true, false, false, false))
+            return false;
+    }
+    return true;
 }
 
 static void ShowNow(const char* txt, uint32_t now)
@@ -248,7 +262,11 @@ static void Think(void* self, uint32_t now)
                     float d2 = dx * dx + dy * dy + dz * dz;
                     if(d2 < nearest) nearest = d2;
                     if(d2 > SEE_RANGE * SEE_RANGE) continue;
-                    if(!seen && checks < 12) { ++checks; if(CanSeeEntity(p, self, SIGHT_ARC)) seen = true; }
+                    if(!seen && checks < 20)
+                    {
+                        ++checks;
+                        if(HasRealLineOfSight(p, self, cp, pos)) seen = true;
+                    }
                 }
             }
         }
@@ -368,25 +386,26 @@ extern "C" void OnModLoad()
     void* h = aml->GetLibHandle("libGTASA.so");
     if(!h) return;
 
-    FindPlayerCoors  = (FindPlayerCoors_t)aml->GetSym(h, "_Z15FindPlayerCoorsi");
-    FindPlayerPed    = (FindPlayerPed_t)aml->GetSym(h, "_Z13FindPlayerPedi");
-    FindPlayerWanted = (FindPlayerWanted_t)aml->GetSym(h, "_Z16FindPlayerWantedi");
-    CanSeeEntity     = (CanSee_t)aml->GetSym(h, "_ZN4CPed12CanSeeEntityEP7CEntityf");
-    SetWantedLevel   = (SetWanted_t)aml->GetSym(h, "_ZN7CWanted14SetWantedLevelEi");
-    IsAlive          = (IsAlive_t)aml->GetSym(h, "_ZNK4CPed7IsAliveEv");
-    GetPedRef        = (GetPedRef_t)aml->GetSym(h, "_ZN6CPools9GetPedRefEP4CPed");
-    SetHelpMessage   = (Help_t)aml->GetSym(h, "_ZN4CHud14SetHelpMessageEPKcPtbbbj");
-    g_timeMs         = (uint32_t*)aml->GetSym(h, "_ZN6CTimer22m_snTimeInMillisecondsE");
-    g_pedPool        = (uint8_t**)aml->GetSym(h, "_ZN6CPools11ms_pPedPoolE");
-    void* pc         = (void*)aml->GetSym(h, "_ZN10CPlayerPed14ProcessControlEv");
+    FindPlayerCoors       = (FindPlayerCoors_t)aml->GetSym(h, "_Z15FindPlayerCoorsi");
+    FindPlayerPed         = (FindPlayerPed_t)aml->GetSym(h, "_Z13FindPlayerPedi");
+    FindPlayerWanted      = (FindPlayerWanted_t)aml->GetSym(h, "_Z16FindPlayerWantedi");
+    CanSeeEntity          = (CanSee_t)aml->GetSym(h, "_ZN4CPed12CanSeeEntityEP7CEntityf");
+    GetIsLineOfSightClear = (LineOfSight_t)aml->GetSym(h, "_ZN6CWorld21GetIsLineOfSightClearERK7CVectorS2_bbbbbbb");
+    SetWantedLevel        = (SetWanted_t)aml->GetSym(h, "_ZN7CWanted14SetWantedLevelEi");
+    IsAlive               = (IsAlive_t)aml->GetSym(h, "_ZNK4CPed7IsAliveEv");
+    GetPedRef             = (GetPedRef_t)aml->GetSym(h, "_ZN6CPools9GetPedRefEP4CPed");
+    SetHelpMessage        = (Help_t)aml->GetSym(h, "_ZN4CHud14SetHelpMessageEPKcPtbbbj");
+    g_timeMs              = (uint32_t*)aml->GetSym(h, "_ZN6CTimer22m_snTimeInMillisecondsE");
+    g_pedPool             = (uint8_t**)aml->GetSym(h, "_ZN6CPools11ms_pPedPoolE");
+    void* pc              = (void*)aml->GetSym(h, "_ZN10CPlayerPed14ProcessControlEv");
 #if STAGE >= 3
-    TaskNew          = (TaskNew_t)aml->GetSym(h, "_ZN5CTasknwEj");
-    GoToCtor         = (GoTo_t)aml->GetSym(h, "_ZN34CTaskComplexGoToPointAndStandStillC1EiRK7CVectorffbb");
+    TaskNew               = (TaskNew_t)aml->GetSym(h, "_ZN5CTasknwEj");
+    GoToCtor              = (GoTo_t)aml->GetSym(h, "_ZN34CTaskComplexGoToPointAndStandStillC1EiRK7CVectorffbb");
     AddTaskPrimaryMaybeInGroup = (AddTask_t)aml->GetSym(h, "_ZN16CPedIntelligence26AddTaskPrimaryMaybeInGroupEP5CTaskb");
     if(!TaskNew || !GoToCtor || !AddTaskPrimaryMaybeInGroup) return;
 #endif
 #if STAGE >= 4
-    GetCarToGoToCoors = (CarGoTo_t)aml->GetSym(h, "_ZN6CCarAI17GetCarToGoToCoorsEP8CVehicleP7CVectorib");
+    GetCarToGoToCoors     = (CarGoTo_t)aml->GetSym(h, "_ZN6CCarAI17GetCarToGoToCoorsEP8CVehicleP7CVectorib");
     if(!GetCarToGoToCoors) return;
 #endif
     if(!FindPlayerCoors || !FindPlayerPed || !FindPlayerWanted || !CanSeeEntity || !SetWantedLevel || !IsAlive ||
