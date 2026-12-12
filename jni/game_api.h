@@ -69,7 +69,7 @@ namespace GameAPI
 
     inline bool ResolveAll()
     {
-        hGTASA = aml->GetLib("libGTASA.so");
+        hGTASA = (void*)aml->GetLib("libGTASA.so");
         if (!hGTASA) return false;
         FindPlayerCoors        = (FindPlayerCoors_t)   aml->GetSym(hGTASA, "_Z15FindPlayerCoorsi");
         FindPlayerWanted       = (FindPlayerWanted_t)  aml->GetSym(hGTASA, "_Z16FindPlayerWantedi");
