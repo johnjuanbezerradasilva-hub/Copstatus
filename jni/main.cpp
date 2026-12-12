@@ -112,7 +112,7 @@ extern "C" void OnModLoad()
 {
     if (!GameAPI::ResolveAll()) return;
     auto hk = [](const char* sym, void* fn, void** orig) {
-        if (void* a = aml->GetSym(GameAPI::hGTASA, sym)) aml->Hook(a, fn, orig);
+        if (uintptr_t a = aml->GetSym(GameAPI::hGTASA, sym)) aml->Hook((void*)a, fn, orig);
     };
     hk("_ZN10CPlayerPed14ProcessControlEv", (void*)Hook_PlayerControl, (void**)&GameAPI::origProcessControl);
     hk("_ZN8CCarCtrl23SteerAIHeliAsPoliceHeliEP11CAutomobile", (void*)Hook_HeliPol, (void**)&GameAPI::origSteerPoliceHeli);
