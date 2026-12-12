@@ -13,7 +13,7 @@ MYMODCFG(local.advancedpolice, AdvancedPolice, 1.0, user)
 // ETAPA 2 = + persistencia: a policia nao esquece CJ na hora e o procurado cai aos poucos durante a busca
 // ETAPA 3 = + policiais a pe investigam o ultimo local conhecido (projetado pela direcao em que CJ ia)
 // ETAPA 4 = + viaturas tambem vao ate la
-#define STAGE              1
+#define STAGE              4
 #define SCAN_MS            500
 #define SEE_RANGE          60.0f
 #define SIGHT_ARC          2.0f
